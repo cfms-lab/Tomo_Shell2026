@@ -162,7 +162,9 @@
       <Runtime>InheritFromHost</Runtime>
       <GenerateRelocatableDeviceCode>true</GenerateRelocatableDeviceCode>
       <MaxRegCount>0</MaxRegCount>
-      <CodeGeneration>compute_120,sm_120</CodeGeneration>
+      <!-- ★ NEW (this work): RTX 20xx (sm_75), 30xx (sm_86), 40xx (sm_89) added next to RTX 50xx (sm_120). sm_75 needs the
+           sm_75-only __launch_bounds__ in cuda_src/step2_slotPairing.cuh. Each pair embeds SASS + PTX. -->
+      <CodeGeneration>compute_75,sm_75;compute_86,sm_86;compute_89,sm_89;compute_120,sm_120</CodeGeneration>
       <AdditionalCompilerOptions>
       </AdditionalCompilerOptions>
       <Defines>CUDA_API_PER_THREAD_DEFAULT_STREAM </Defines>
@@ -205,7 +207,9 @@
       <TargetMachinePlatform>64</TargetMachinePlatform>
       <Runtime>InheritFromHost</Runtime>
       <GenerateRelocatableDeviceCode>true</GenerateRelocatableDeviceCode>
-      <CodeGeneration>compute_120,sm_120</CodeGeneration>
+      <!-- ★ NEW (this work): RTX 20xx (sm_75), 30xx (sm_86), 40xx (sm_89) added next to RTX 50xx (sm_120). sm_75 needs the
+           sm_75-only __launch_bounds__ in cuda_src/step2_slotPairing.cuh. Each pair embeds SASS + PTX. -->
+      <CodeGeneration>compute_75,sm_75;compute_86,sm_86;compute_89,sm_89;compute_120,sm_120</CodeGeneration>
       <AdditionalCompilerOptions>
       </AdditionalCompilerOptions>
       <Defines>CUDA_API_PER_THREAD_DEFAULT_STREAM </Defines>

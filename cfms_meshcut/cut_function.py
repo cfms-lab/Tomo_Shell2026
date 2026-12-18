@@ -21,6 +21,8 @@ class cutType(Enum):
     bone_p2bdist2 = auto()#improved point-to-bone distance (continuous normal penalty)
     bone_p2bdist3 = auto()#improved + mesh-connectivity label smoothing (handled in CutManager)
     bone_skinweight = auto()#rig skin-weight based segmentation (handled in CutManager)
+    bone_p2bdist_noinv = auto()#★ NEW 2026-10-20 ablation (TSE review R3-1): binary penalty without distance inversion
+    bone_p2bdist_step  = auto()#★ NEW 2026-10-20 ablation (TSE review R3-1): step penalty on the continuous criterion
 
 CutOption  = namedtuple('CutOption', 'name type number')
 
@@ -114,6 +116,24 @@ def cutFunction(cut_option : CutOption, V, Fc, Vn, Fn, bonetip1, bonetip2):
 		point6f 	= np.concatenate((V, Vn), axis=1)
 		bone6f 		= np.concatenate((bonetip1, bonetip2), axis=1)
 		distances = pairwise_distances(point6f, bone6f, metric=point_to_bone_dist_v2)
+		groups 		= np.argmin(distances, axis=1)
+
+	elif Tp == cutType.bone_p2bdist_noinv.value:#★ NEW 2026-10-20 ablation (R3-1): original binary criterion, substitute never below d
+		import numpy as np
+		from sklearn.metrics.pairwise import pairwise_distances
+		from cfms_meshcut.cut_math import point_to_bone_dist_noinv
+		point6f 	= np.concatenate((V, Vn), axis=1)
+		bone6f 		= np.concatenate((bonetip1, bonetip2), axis=1)
+		distances = pairwise_distances(point6f, bone6f, metric=point_to_bone_dist_noinv)
+		groups 		= np.argmin(distances, axis=1)
+
+	elif Tp == cutType.bone_p2bdist_step.value:#★ NEW 2026-10-20 ablation (R3-1): continuous criterion with a hard step instead of the ramp
+		import numpy as np
+		from sklearn.metrics.pairwise import pairwise_distances
+		from cfms_meshcut.cut_math import point_to_bone_dist_step
+		point6f 	= np.concatenate((V, Vn), axis=1)
+		bone6f 		= np.concatenate((bonetip1, bonetip2), axis=1)
+		distances = pairwise_distances(point6f, bone6f, metric=point_to_bone_dist_step)
 		groups 		= np.argmin(distances, axis=1)
 
 	return (groups, bPerVertex)

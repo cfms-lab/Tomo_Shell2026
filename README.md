@@ -16,7 +16,7 @@ Support-structure volume prediction for 3D printing (solid & shell meshes, CPU/C
 |---|---|
 | OS | Windows 10/11 x64 (C++ 계산 엔진이 `cfms_tomo/Tomo_Shell2026.dll` 로 미리 빌드되어 있음) |
 | Python | **3.10 권장** (`.python-version` = 3.10.20). 3.11/3.12도 동작. 3.13 이상은 일부 패키지 설치 실패 가능 |
-| GPU | 선택 사항. CUDA 모드는 NVIDIA GPU + CUDA 13.3 런타임 필요(RTX 50xx까지 검증). GPU가 없으면 CPU 모드로 동작 |
+| GPU | 선택 사항. CUDA 모드는 NVIDIA GPU + CUDA 13.3 런타임 필요. DLL 에 RTX 20xx(sm_75)·30xx(sm_86)·40xx(sm_89)·50xx(sm_120) 용 GPU 코드가 들어 있음(RTX 4090 에서 실행 검증, RTX 20xx·30xx·50xx 실물에서는 이 DLL 을 아직 돌려 보지 않음). GPU 메모리는 기본 설정에서 약 5.5–6.7 GB 이므로 8 GB 이하 카드는 `TOMO_CUDA_STREAMS=2`(약 1.6–2.0 GB, 속도는 거의 같음) 권장. GPU가 없으면 CPU 모드로 동작 |
 
 ```powershell
 # 1) 받기
@@ -90,11 +90,11 @@ User-Defined Three-Dimensional Human Body Measurement Using Bone Structure and C
 | 위치 | 변경 내용 |
 |---|---|
 | `TSE_TomoSh1.py` | PLA 밀도를 측정값 0.001121 g/mm³ 로 정정(논문 Table 1의 0.0121은 오타). `bShellMesh` 를 watertight 여부로 자동 판정 |
-| `cfms_meshcut/cut_math.py`, `cut_function.py` | 점-뼈대 거리 분할의 연속 법선 패널티 `point_to_bone_dist_v2`, `cutType.bone_p2bdist2 / bone_p2bdist3 / bone_skinweight` (고해상도 메쉬에서 둘레선 검출이 깨지는 문제 개선). 패널티 세기 λ 의 기본값은 **0.5** (2026-09-11, 이전 2.0; 계측값은 λ 0.5~8 에서 동일하고 연결성분은 0.5 에서 가장 적음) |
+| `cfms_meshcut/cut_math.py`, `cut_function.py` | 점-뼈대 거리 분할의 연속 법선 패널티 `point_to_bone_dist_v2`, `cutType.bone_p2bdist2 / bone_p2bdist3 / bone_skinweight` (고해상도 메쉬에서 둘레선 검출이 깨지는 문제 개선). 패널티 세기 λ 의 기본값은 **0.5** (2026-09-11, 이전 2.0; 계측값은 λ 0.5~8 에서 동일하고 연결성분은 0.5 에서 가장 적음). 제거 실험용 변형 `cutType.bone_p2bdist_noinv`(거리 역전만 없앤 이진 패널티)·`bone_p2bdist_step`(연속 램프 대신 계단)을 2026-12-18 판에 추가(계측에는 쓰지 않음) |
 | `cfms_bodym/robust.py` | `BodyMeasureRobust`: 분할 실패 격리, 둘레선 **두 단계 유효성 검증**(절단면에 닫힌 곡선이 있어야 하고, 그 곡선이 절단 원점을 감싸야 함 — 원 구현은 열린 곡선의 길이를 둘레로 보고할 수 있었음), 감김수(winding number) 판정 선택(`VALIDITY='winding'`), 채택되지 않은 항목의 사유 기록(`girth_status`: no_section / no_closed_loop / rejected), 비다양체 허용 길이 측정 |
 | `highfestiva_gltfLoader/` | 볼록껍질 씨앗의 초기화되지 않은 점 제거(배율 결함; 발표본 재현은 `TOMO_HULL_SEED_FIX=0`), 애니메이션이 없는 glTF(정지 자세 리그) 지원 |
 | `tools/` | 보조 스크립트(2026-09-11 부터 공개). `mh_avatar.py`: MakeHuman 합성 인체(.npz)를 분할·계측 파이프라인에 물리는 어댑터와 분할 통계(연결성분·오분류 면적·스킨 가중치 라벨 일치율). `makehuman_*.py`: MakeHuman/Blender 헤드리스 내보내기. `check_hull_variant.py`: 배율 결함 전후 비교. `build_tse_docx.py`: 원고 빌드(원고 폴더가 필요하므로 이 공개판에서는 단독 실행 대상이 아님) |
-| `cfms_tomo/Tomo_Shell2026.dll`, `Tomo_Shell_vc_src/` | CUDA 13.3 + RTX 50xx(sm_120)로 재빌드. int16 오버플로로 지지구조 부피가 음수·축소되던 문제 수정(`BUGREPORT_2026-07-03_INT16_vss_overflow.md`), CUDA 슬롯 삽입 경합·비결정성 수정(`TODO_CUDA_issues_2026-07-04.md`). 정확성 수정 후 속도 회귀는 `PERF_REGRESSION_2026-07-05_correctness_fix.md` 참고 |
+| `cfms_tomo/Tomo_Shell2026.dll`, `Tomo_Shell_vc_src/` | CUDA 13.3 으로 재빌드. 2026-12-18 판부터 GPU 코드에 sm_75·86·89·120 포함(이전 DLL 은 sm_120 전용이라 RTX 50xx 가 아닌 카드에서는 CUDA 모드가 오류 메시지만 남기고 종료됨). 같은 판에서 CPU 모드의 스레드 처리를 방향마다 새로 만들던 방식에서 상주 작업 스레드로 변경 — 결과는 비트 단위로 같고, 정육면체 메쉬 2° 격자·16스레드(16코어 데스크톱 CPU)에서 3.8 s → 0.4 s. int16 오버플로로 지지구조 부피가 음수·축소되던 문제 수정(`BUGREPORT_2026-07-03_INT16_vss_overflow.md`), CUDA 슬롯 삽입 경합·비결정성 수정(`TODO_CUDA_issues_2026-07-04.md`). 정확성 수정 후 속도 회귀는 `PERF_REGRESSION_2026-07-05_correctness_fix.md` 참고 |
 
 > 주의: 2026-07-03 이전 DLL로 계산한 지지구조 부피 값은 int16 래핑으로 오염되어 있었습니다. 논문 수치를 재현하려면 현재 DLL로 다시 계산하세요.
 >
@@ -120,6 +120,9 @@ User-Defined Three-Dimensional Human Body Measurement Using Bone Structure and C
 | `TOMO_USE_CUDA`, `TOMO_THETA_YP`, `TOMO_SHELL_MESH`, `TOMO_SHELL_THICKNESS`, `TOMO_BED_TYPE` | `TSE_TomoSh2.py` 슬라이싱 옵션(CUDA 사용, 탐색 각도 간격, 쉘 모드·두께, 바닥구조) |
 | `TSE_SH3_USE_ROBUST` | `TSE_TomoSh3.py` 강건 파이프라인 / baseline 전환 |
 | `TOMO_HULL_SEED_FIX` | glTF 로더의 배율 결함 수정 켜기/끄기(기본 `1`; `0` 이면 2025 발표본과 같은 옛 배율) |
+| `TOMO_CPU_THREADS` | CPU 모드 스레드 수(기본: 논리 코어 수) |
+| `TOMO_CUDA_STREAMS` | CUDA 스트림 수(기본: min(SM 수, 8); 기본값보다 줄이기만 가능). 스트림 하나에 GPU 메모리 약 0.64 GB |
+| `TOMO_CPU_SCHED_LEGACY=1` | CPU 모드를 2026-12-18 이전의 스레드 처리(방향마다 스레드 생성)로 실행 — 전후 비교용 |
 
 ---
 

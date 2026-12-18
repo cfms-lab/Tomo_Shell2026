@@ -185,7 +185,7 @@ template<typename T> __global__ void cu_slotPairing(
 #define _TURN_ON_PAIRING_STEP_1  //does not work in RTX-4090. 2023-06-13
 #define _TURN_ON_PAIRING_STEP_3
 
-template<typename T> __global__ void cu_slotPairing_Streamed(
+template<typename T> __global__ void CU_SLOTPAIRING_BOUNDS cu_slotPairing_Streamed(
 	int nSlot , ShouldSwap<T> shouldSwap , int sin_theta_c_x1000 ,
 	bool bWriteBack , bool bUseExplicitSS ,
 	CU_SLOT_BUFFER_TYPE* cu_nPixel ,

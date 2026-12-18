@@ -82,6 +82,51 @@ def point_to_bone_dist_v2( point6f, bone6f, normal_weight=0.5):
 	return d * (1.0 + normal_weight * max( 0.0, align))
 
 
+def point_to_bone_dist_noinv( point6f, bone6f):
+	#★ NEW 2026-10-20 (TSE 1차 심사 R3-1, 제거 실험 전용) cutType.bone_p2bdist_noinv
+	#point_to_bone_dist() 와 같은 판정(두 끝점이 모두 표면 바깥쪽, 코사인 임계값 1e-3)과 같은
+	#갑작스러운 도약은 그대로 두고, 바꿔 넣는 값만 max(s1,s2)*1e3 대신 d*1e3 으로 한다.
+	#즉 벌점을 받은 거리가 기하 거리 d 보다 작아지는 일(거리 역전)만 없앤 이진 패널티다.
+	#원고가 지목한 두 문제(불연속·역전) 가운데 역전의 몫을 가르기 위한 변형이며 계측에는 쓰지 않는다.
+	q  = np.asarray(point6f[0:3], dtype=float)
+	qn = np.asarray(point6f[3:6], dtype=float)
+	p1 = np.asarray(bone6f[0:3], dtype=float)
+	p2 = np.asarray(bone6f[3:6], dtype=float)
+	u  = p2 - p1
+	v  = q  - p1
+	uu = np.dot( u, u)
+	t  = np.dot( u, v) / uu if uu > 1e-12 else 0.0
+	t  = min( 1.0, max( 0.0, t))
+	d  = np.linalg.norm( q - (p1 + t * u))
+	signed_dist1 = pt_to_plane_dist( p1, q, qn)
+	signed_dist2 = pt_to_plane_dist( p2, q, qn)
+	if signed_dist1 > 1e-3 and signed_dist2 > 1e-3:
+		return d * 1e3
+	return d
+
+
+def point_to_bone_dist_step( point6f, bone6f, normal_weight=0.5):
+	#★ NEW 2026-10-20 (TSE 1차 심사 R3-1, 제거 실험 전용) cutType.bone_p2bdist_step
+	#point_to_bone_dist_v2() 와 같은 정렬도 a 와 같은 세기 normal_weight(λ) 를 쓰되, 가중치를
+	#연속 램프 1+λ·max(0,a) 대신 계단 1+λ·[a>0] 으로 둔다. 역전은 없고(항상 d 이상) 불연속만 남는다.
+	#연속성의 몫을 가르기 위한 변형이며 계측에는 쓰지 않는다.
+	q  = np.asarray(point6f[0:3], dtype=float)
+	qn = np.asarray(point6f[3:6], dtype=float)
+	p1 = np.asarray(bone6f[0:3], dtype=float)
+	p2 = np.asarray(bone6f[3:6], dtype=float)
+	u  = p2 - p1
+	v  = q  - p1
+	uu = np.dot( u, u)
+	t  = np.dot( u, v) / uu if uu > 1e-12 else 0.0
+	t  = min( 1.0, max( 0.0, t))
+	closest = p1 + t * u
+	d  = np.linalg.norm( q - closest)
+	to_bone = closest - q
+	n = np.linalg.norm( to_bone)
+	align = np.dot( qn, to_bone) / n if n > 1e-9 else 0.0
+	return d * (1.0 + normal_weight) if align > 0.0 else d
+
+
 def smooth_vertex_labels(labels, tmesh, iterations=3):
 	#Mesh-connectivity label smoothing: iterative neighbour-majority vote over the mesh graph.
 	#Removes isolated mislabelled vertices (the disconnected/fragmented body parts reported in

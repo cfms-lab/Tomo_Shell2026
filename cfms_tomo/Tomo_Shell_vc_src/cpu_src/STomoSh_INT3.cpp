@@ -400,8 +400,13 @@ void  STomoSh_INT3::sortSlotByZ(
   const SLOT_BUFFER_TYPE S_L/*slot length. n_pixels_in_curr_slot*/,
   SLOT_BUFFER_TYPE* curr_Pxl_slot)
 {
-  size_t*index  = new size_t[S_L +2];
-  SLOT_BUFFER_TYPE*z_data = new SLOT_BUFFER_TYPE[S_L + 2];
+  // ★ NEW (this work): stack buffers instead of 3 heap new[]/delete[] per slot per direction.
+  //   S_L <= nSlotCapacityHeight-1 = 63 and S_W == 3, so 66 rows always suffice; the original heap path is
+  //   kept as a fallback for larger slots. Same algorithm, bit-identical results, no allocator traffic.
+  size_t index_s[66]; SLOT_BUFFER_TYPE z_data_s[66]; SLOT_BUFFER_TYPE temp_buf_s[3 * 66];
+  const bool big = (size_t(S_L) + 2 > 66) || (S_W * size_t(S_L) + 2 > 3 * 66);
+  size_t* index = big ? new size_t[S_L + 2] : index_s;
+  SLOT_BUFFER_TYPE* z_data = big ? new SLOT_BUFFER_TYPE[S_L + 2] : z_data_s;
   for( int p = 0 ; p < S_L; p++)
   { 
     index[p] = p;
@@ -410,7 +415,7 @@ void  STomoSh_INT3::sortSlotByZ(
 
   QuickSort( z_data, index, size_t(0), size_t(S_L -1));
 
-  SLOT_BUFFER_TYPE *temp_buf = new SLOT_BUFFER_TYPE[S_W * S_L + 2];
+  SLOT_BUFFER_TYPE *temp_buf = big ? new SLOT_BUFFER_TYPE[S_W * S_L + 2] : temp_buf_s;//★ NEW (this work)
   for (int p = 0; p < S_L; p++)
   {
     size_t new_p = index[S_L-1-p];//z�� ��������.
@@ -440,9 +445,7 @@ void  STomoSh_INT3::sortSlotByZ(
   }
 
   memcpy(curr_Pxl_slot + S_W, temp_buf, sizeof(SLOT_BUFFER_TYPE) * S_W * S_L);
-  delete[] temp_buf;
-  delete[] z_data;
-  delete[] index;
+  if (big) { delete[] temp_buf; delete[] z_data; delete[] index; }//★ NEW (this work)
 }
 
   SLOT_BUFFER_TYPE STomoSh_INT3::erasePxl(const size_t S_W, const size_t S_L, int p_id, SLOT_BUFFER_TYPE* curr_Pxl_slot)

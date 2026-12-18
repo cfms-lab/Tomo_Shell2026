@@ -1,6 +1,7 @@
 // TomoShC_Win32.cpp : Defines the exported functions for the DLL.
 
 #include "pch.h"
+#include <atomic>//★ NEW (this work): persistent CPU workers
 #include "framework.h"
 #include "Tomo_Shell2026.h"
 #include "cpu_src\SMatrix4f.h"
@@ -198,6 +199,37 @@ MESH_ELE_ID_TYPE  _TomoSh_Function_Call(
 	{ for (int thread_id = 0; thread_id < nBlRest; thread_id++) { thread_func<T>(pNV, thread_id, _YPR, ypr_id++); }  }
 #else
 	//std::thread version
+	// ★ NEW (this work): nThread persistent workers pull the next direction from an atomic counter.
+	//   The original loop below spawned one std::thread per direction and joined every nThread directions;
+	//   thread create/exit (~0.1 ms, effectively serial) then capped throughput for small meshes.
+	//   Results are bit-identical (each direction is independent and writes only Mss/Mo/Vtc[ypr_id]).
+	//   The original loop is kept and runs when TOMO_CPU_SCHED_LEGACY=1, for before/after comparison.
+	bool useLegacySched = false;
+	{
+		char* envLegacy = nullptr;
+		size_t envLegacyLen = 0;
+		if (_dupenv_s(&envLegacy, &envLegacyLen, "TOMO_CPU_SCHED_LEGACY") == 0 && envLegacy != nullptr) {
+			useLegacySched = (std::atoi(envLegacy) != 0);
+			free(envLegacy);
+		}
+	}
+	if (!useLegacySched)
+	{
+		std::atomic<int> next_ypr(0);
+		auto worker = [&](int thread_id) {
+			for (;;) {
+				const int id = next_ypr.fetch_add(1);
+				if (id >= nYPRCount) break;
+				thread_func<T>(pNV, thread_id, _YPR, id);
+				if (info.bVerbose && id % (1000 * nThread) == 0) { std::cout << "Step" << id + 1 << "/" << info.nYPR << std::endl; }
+			}
+		};
+		std::vector< std::thread> thVec;
+		for (int thread_id = 0; thread_id < nThread; thread_id++) { thVec.emplace_back(worker, thread_id); }
+		for (auto& th : thVec) { th.join(); }
+	}
+	else
+	{
 	int ypr_id = 0;
 	for (int b = 0; b < nBlock; b++) //Repeat # of CPU core * integer(nBlock) jobs
 	{
@@ -212,6 +244,7 @@ MESH_ELE_ID_TYPE  _TomoSh_Function_Call(
 	{ std::vector< std::thread> thVec; //Do the rest jobs
 	for (int thread_id = 0; thread_id < nBlRest; thread_id++) { thVec.push_back(std::thread(thread_func<T>, pNV, thread_id, _YPR, ypr_id++)); }
 	for (auto& th : thVec) { th.join(); }  }
+	}
 
 #endif
 
