@@ -83,6 +83,12 @@ void	S3DPrinterInfo::Reset(void)
   if (pVtx1 != nullptr) { delete[] pVtx1;   pVtx1 = nullptr; }
   if (pNrm1 != nullptr) { delete[] pNrm1;   pNrm1 = nullptr; }
   if (pCHull_Vtx != nullptr) { delete[] pCHull_Vtx; pCHull_Vtx = nullptr; }
+  // ★ NEW (this work): Set()/_Copy() allocate these four too, but they were never freed - leaked on every DLL call,
+  //   once more for every CPU thread object that copies this info.
+  if (pTriCenter != nullptr) { delete[] pTriCenter; pTriCenter = nullptr; }
+  if (pCHull_Tri != nullptr) { delete[] pCHull_Tri; pCHull_Tri = nullptr; }
+  if (pCHull_TriNrm != nullptr) { delete[] pCHull_TriNrm; pCHull_TriNrm = nullptr; }
+  if (pCHull_TriCenter != nullptr) { delete[] pCHull_TriCenter; pCHull_TriCenter = nullptr; }
 
 #ifdef _USE_CUDA_FOR_TOMONV
   if (pFlatTri != nullptr) { cudaFreeHost(pFlatTri);  pFlatTri = nullptr; }
@@ -118,6 +124,7 @@ void	S3DPrinterInfo::Init(void)
 
   nCHull_Tri = 0; nCHull_Vtx = 0;
   pCHull_Vtx = pCHull_TriNrm = nullptr; pCHull_Tri = nullptr;
+  pCHull_TriCenter = nullptr;//★ NEW (this work): was left uninitialised
 
 }
 

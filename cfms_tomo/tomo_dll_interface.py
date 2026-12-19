@@ -59,15 +59,20 @@ class TomoDLLInterface:
 		self.bShellMesh = self.slicing_option.bShellMesh and (not c_o.tmesh.is_watertight)
 
 		T = c_o.tmesh
-		vtx   			= np.asarray( T.vertices).astype(np.float32, copy = True) # 'TOMO_FLOAT32' type of C++ Dll.
-		vtx_nrm   	= np.asarray( T.vertex_normals).astype(np.float32, copy = True)
-		tri   			= np.asarray( T.faces).astype(np.int32, copy = True)  # 'MESH_ELE_ID_TYPE' type of C++ Dll.
-		tri_nrm   	= np.asarray( T.face_normals).astype(np.float32, copy = True) # 'TOMO_FLOAT32' type of C++ Dll.
+		# ★ NEW (this work): every DLL array is built row-major (order='C'). trimesh 4.4.0 returns vertex_normals
+		#   in Fortran order and .astype kept it, so the DLL read scrambled, non-unit normals: CPU and CUDA Mss were
+		#   wrong, and CUDA also changed from run to run (nZ < -1024 broke its slot key).
+		vtx   			= np.array( T.vertices, dtype=np.float32, order='C') # 'TOMO_FLOAT32' type of C++ Dll.
+		vtx_nrm   	= np.array( T.vertex_normals, dtype=np.float32, order='C')
+		tri   			= np.array( T.faces, dtype=np.int32, order='C')  # 'MESH_ELE_ID_TYPE' type of C++ Dll.
+		tri_nrm   	= np.array( T.face_normals, dtype=np.float32, order='C') # 'TOMO_FLOAT32' type of C++ Dll.
 
 		H = T.convex_hull
-		H_vtx 			= np.asarray( H.vertices).astype(np.float32, copy = True)
-		H_tri   		= np.asarray( H.triangles).astype(np.int32, copy = True)  # 'MESH_ELE_ID_TYPE' type of C++ Dll.
-		H_trinrm    = np.asarray( H.face_normals).astype(np.float32, copy = True) # 'TOMO_FLOAT32' type of C++ Dll.
+		H_vtx 			= np.array( H.vertices, dtype=np.float32, order='C')
+		# ★ NEW (this work): H.faces (vertex indices). H.triangles is the (n,3,3) array of corner coordinates; cast to
+		#   int32 it was read by the DLL as indices into H_vtx (out-of-bounds reads while building the hull triangle centres).
+		H_tri   		= np.array( H.faces, dtype=np.int32, order='C')  # 'MESH_ELE_ID_TYPE' type of C++ Dll.
+		H_trinrm    = np.array( H.face_normals, dtype=np.float32, order='C') # 'TOMO_FLOAT32' type of C++ Dll.
 
 		S_O = self.slicing_option
 		self.Float32Info = np.array([ # Do not change this order!!

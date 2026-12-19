@@ -96,6 +96,8 @@ void	SlotData::Malloc(int _nSlot)
 
 		cudaMalloc((void**)&cu_sVo,			s_nSlot);				cudaCheckError();
 		cudaMalloc((void**)&cu_sVss,		s_nSlot);				cudaCheckError();
+		cudaMalloc((void**)&cu_sBedSrc,	s_nSlot);				cudaCheckError();//★ NEW (this work): bed rule
+		cudaMalloc((void**)&cu_nBed,		sizeof(CU_SLOT_BUFFER_TYPE));	cudaCheckError();
 
 	}
 	else
@@ -112,6 +114,8 @@ void	SlotData::Malloc(int _nSlot)
 		cudaMallocHost((void**)&cu_sVss,		s_nSlot);				cudaCheckError();
 		cu_sdKey = nullptr;//insert keys live on the device only
 		cu_sdTri = nullptr;
+		cu_sBedSrc = nullptr;//★ NEW (this work): bed buffers live on the device only
+		cu_nBed = nullptr;
 	}
 
 }
@@ -136,6 +140,11 @@ void	SlotData::Free(void)
 
 		cudaFree((void*)cu_sVo);		cudaCheckError();
 		cudaFree((void*)cu_sVss);		cudaCheckError();
+		cudaFree((void*)cu_sBedSrc);	cudaCheckError();//★ NEW (this work)
+		cudaFree((void*)cu_nBed);		cudaCheckError();
+		cu_sBedSrc = cu_nBed = nullptr;
+		cu_sNPxl = cu_sdType = cu_sdZcrd = cu_sdZnrm = cu_sdKey = cu_sdTri = cu_ReducedSum_Buffer = nullptr;//★ NEW (this work): Free() twice is safe
+		cu_sVo = cu_sVss = nullptr;
 	 }
 	else
 	{
@@ -146,6 +155,8 @@ void	SlotData::Free(void)
 		cudaFreeHost((void*)cu_sdZcrd);	cudaCheckError();
 		cudaFreeHost((void*)cu_sdZnrm);	cudaCheckError();
 		cudaFreeHost((void*)cu_ReducedSum_Buffer);cudaCheckError();
+		cu_sNPxl = cu_sdType = cu_sdZcrd = cu_sdZnrm = cu_ReducedSum_Buffer = nullptr;//★ NEW (this work): Free() twice is safe
+		cu_sVo = cu_sVss = nullptr;
 	}
 }
 
@@ -175,6 +186,10 @@ void	SlotData::SetZero(void)
 	#endif
 	//tri-order array starts at "infinity" (0x7f7f7f7f) so atomicMin records the first inserting triangle
 	cudaMemsetAsync((void*)cu_sdTri,		0x7f, s_nSlotData, stream);					cudaCheckError();
+
+	//★ NEW (this work): bed contact flags (the pairing kernel rewrites every slot, this is a guard) and the bed cell count
+	if (cu_sBedSrc != nullptr) { cudaMemsetAsync((void*)cu_sBedSrc, 0x00, s_nSlot, stream); cudaCheckError(); }
+	if (cu_nBed != nullptr) { cudaMemsetAsync((void*)cu_nBed, 0x00, sizeof(CU_SLOT_BUFFER_TYPE), stream); cudaCheckError(); }
 
 #ifndef _CUDA_USE_SERIALIZED_VO_VSS_MEMORY
 	cudaMemsetAsync((void*)cu_sVo,			0x00, s_nSlot,		 stream);					cudaCheckError();

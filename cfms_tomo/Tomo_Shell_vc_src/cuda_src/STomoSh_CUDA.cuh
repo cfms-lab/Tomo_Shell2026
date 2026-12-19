@@ -32,7 +32,7 @@ public:
   __host__ void	Run(float *_Mo, float *_Mss, int ypr_id_to_start = 0);
 
     __host__ void  Step1_RotateAndPixelize(SlotDataIterator, int yprID_to_start);
-      __host__ void  Step1_TruncateSlots(SlotDataIterator);//keep CU_SLOT_TRUNCATE_TO largest keys per slot (CPU-capacity regime)
+      __host__ void  Step1_TruncateSlots(SlotDataIterator, int repairFrom = 0, int* cu_repairCount = nullptr, int* cu_repairList = nullptr);//keep CU_SLOT_TRUNCATE_TO largest keys per slot (CPU-capacity regime)
 
     __host__ void  Step2_Pairing(SlotDataIterator);
 
@@ -104,6 +104,7 @@ public:
   bool bWriteBackPxlsForRendering;
   int *cu_sum_buffer, *sum_buffer;
   int *cu_parentHit;
+  int *cu_ovfBuf;//★ NEW (this work): per stream [counters | repair list | drop log], see cu_ovfStrideInts
   float *cu_parentFallbackTri;
   int *cu_Tri0;
   float *cu_Vtx0, *cu_VtxNrm0;

@@ -36,7 +36,7 @@ public:
 	};
 
 	//GPU memory.
-	static const int n_sbpData = 9;
+	static const int n_sbpData = 11;//★ NEW (this work): was 9 (+cu_sBedSrc, cu_nBed)
 	static const int s_sbpData = sizeof(CU_SLOT_BUFFER_TYPE*) * n_sbpData;
 	union
 	{
@@ -53,6 +53,8 @@ public:
 			CU_SLOT_BUFFER_TYPE* cu_sdTri;//min inserting (parent) triangle ID per entry; defines the deterministic CPU-like truncation order (device only)
 
 			CU_SLOT_BUFFER_TYPE* cu_ReducedSum_Buffer;//4 byte
+			CU_SLOT_BUFFER_TYPE* cu_sBedSrc;//★ NEW (this work): per slot, 1 = bed contact cell (written by step2 pairing, read by cu_genBed). device only
+			CU_SLOT_BUFFER_TYPE* cu_nBed;//★ NEW (this work): one int, number of bed cells of this direction (cu_genBed). device only
 		};
 		CU_SLOT_BUFFER_TYPE* sbpData[n_sbpData];
 	};

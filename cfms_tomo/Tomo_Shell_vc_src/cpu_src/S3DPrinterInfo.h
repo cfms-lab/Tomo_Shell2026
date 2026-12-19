@@ -3,6 +3,7 @@
 #include "STomoVoxel.h"
 #include "STomoTriangle.h"
 #include <vector>
+#include <cmath>
 
 using namespace Tomo;
 
@@ -65,6 +66,13 @@ public:
   size_t  nYPR;
 
   enumBedType BedType;
+  // ★ NEW (this work): integer thresholds of the one bed rule shared by the CPU (STomoSh_INT3::GenerateBed) and CUDA
+  //   (cu_genBed) paths. A cell is inside the outer bound when dx^2+dy^2 <= floor(outer^2) and outside the inner bound
+  //   when dx^2+dy^2 > floor(inner^2) (exact for integer dx, dy); the search window half-width is floor(outer).
+  //   -1 means the bound is negative (no bed / no inner bound).
+  int  BedWindowR(void) const { return (BedOuterBound >= 0.f) ? int(std::floor(BedOuterBound)) : -1; }
+  int  BedOuterD2(void) const { return (BedOuterBound >= 0.f) ? int(std::floor(double(BedOuterBound) * double(BedOuterBound))) : -1; }
+  int  BedInnerD2(void) const { return (BedInnerBound >= 0.f) ? int(std::floor(double(BedInnerBound) * double(BedInnerBound))) : -1; }
 
   //p-orbital (CvxHull)
   MESH_ELE_ID_TYPE nCHull_Tri, nCHull_Vtx;

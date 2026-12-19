@@ -8,13 +8,14 @@
 
 using namespace Tomo;
 
+// ★ NEW (this work): one bed rule for CPU and CUDA; see step3_generateBed.cu. blockDim.x must be a multiple of 32.
 __global__ void cu_genBed(
-	int nVoxelX, int nSlot ,
-	enumBedType bedtype, float outerRadius, float innerRadius, float height, //bed parameter
-	CU_SLOT_BUFFER_TYPE* cu_nPixl , 
-	CU_SLOT_BUFFER_TYPE* cu_pType , 
-	CU_SLOT_BUFFER_TYPE* cu_pZcrd , 
-	CU_SLOT_BUFFER_TYPE* cu_pZnrm , 
-	CU_SLOT_BUFFER_TYPE*  cu_Vo, 
-	CU_SLOT_BUFFER_TYPE*  cu_Vss);
-
+	int nVoxelX, int nSlot,
+	int bedtype, int R, int O2, int I2,
+	const CU_SLOT_BUFFER_TYPE* cu_bedSrc,
+	CU_SLOT_BUFFER_TYPE* cu_nPixl,
+	CU_SLOT_BUFFER_TYPE* cu_pType,
+	CU_SLOT_BUFFER_TYPE* cu_pZcrd,
+	CU_SLOT_BUFFER_TYPE* cu_pZnrm,
+	CU_SLOT_BUFFER_TYPE* cu_nBed,
+	bool bWriteBack);

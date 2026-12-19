@@ -3,116 +3,78 @@
 
 using namespace Tomo;
 
-__device__ __inline__ float cu_dist2D(int x0 , int y0 , int x1 , int y1)
+// ★ NEW (this work): rewritten. One bed (raft/brim/skirt) rule for the CPU and CUDA paths
+//   (STomoSh_INT3::GenerateBed in cpu_src/STomoSh_INT3.cpp has the same rule and comments).
+//   (1) contact cell: cu_bedSrc[slot] != 0, set by the step2 pairing kernel (top/bottom surface row at the plate,
+//       z <= 0 and nZ != 0, or an explicit support pair still open at the bottom of the slot).
+//   (2) d2 = min dx^2+dy^2 over contact cells with |dx|,|dy| <= R (symmetric window).
+//       raft: d2 <= O2.  brim: 0 < d2 <= O2.  skirt: I2 < d2 <= O2.
+//   (3) the kernel counts bed cells into *cu_nBed; Step4 sets Vbed = count x BedThickness (VolToMass: Mbed).
+//       Bed pixels (z = 1, nZ = 0) are appended only when the slots are written back for rendering.
+//   Before: each cell with a bed was added to Vss as 1 (BedThickness ignored; in explicit mode it went through the
+//   sphere approximation of Vss), contact was a type mask of rows at z == 0 (support bottom rows are not written back
+//   in sweeps, so single-direction and sweep results differed), the window was [X-R, X+R), and only the first
+//   2048 x 256 slots were processed (no grid-stride loop).
+__device__ __forceinline__ bool cu_bedCellByRule(int bedtype, int d2, int O2, int I2)
 {
-	return sqrt( ((float(x0) - x1)*(float(x0) - x1) + (float(y0) - y1)*(float(y0) - y1)));
+	if (d2 > O2) return false;
+	if (bedtype == (int)enumBedType::ebtRaft)  return true;
+	if (bedtype == (int)enumBedType::ebtBrim)  return d2 > 0;
+	if (bedtype == (int)enumBedType::ebtSkirt) return d2 > I2;
+	return false;
 }
-__device__ __inline__ CU_SLOT_BUFFER_TYPE cu_bottomSolidMask(
-	CU_SLOT_BUFFER_TYPE S_L,
-	CU_SLOT_BUFFER_TYPE* memType,
-	CU_SLOT_BUFFER_TYPE* memZcrd)
-{
-	CU_SLOT_BUFFER_TYPE mask = 0;
-	if (S_L > CU_SLOT_CAPACITY_16) S_L = CU_SLOT_CAPACITY_16;
-	for (int p = 0; p < S_L; p++)
-	{
-		CU_SLOT_BUFFER_TYPE p_type = memType[p];
-		if (memZcrd[p] == 0 &&
-			((p_type & cu_typeAl) || (p_type & cu_typeBe) || (p_type & cu_typeSSA) || (p_type & cu_typeSS)))
-		{
-			mask |= p_type;
-		}
-	}
-	return mask;
-}
-
 
 __global__ void cu_genBed(
 	int nVoxelX, int nSlot, //constants
-	enumBedType bedtype, float outerRadius, float innerRadius, float height, //bed parameter
-	CU_SLOT_BUFFER_TYPE* cu_nPixl, //slot data
-	CU_SLOT_BUFFER_TYPE* cu_pType, 
-	CU_SLOT_BUFFER_TYPE* cu_pZcrd, 
-	CU_SLOT_BUFFER_TYPE* cu_pZnrm, 
-	CU_SLOT_BUFFER_TYPE* cu_Vo, 
-	CU_SLOT_BUFFER_TYPE* cu_Vss)
+	int bedtype, int R, int O2, int I2, //bed rule (S3DPrinterInfo::BedWindowR/BedOuterD2/BedInnerD2)
+	const CU_SLOT_BUFFER_TYPE* cu_bedSrc, //[nSlot] contact flags from step2
+	CU_SLOT_BUFFER_TYPE* cu_nPixl, //slot data, written only if bWriteBack
+	CU_SLOT_BUFFER_TYPE* cu_pType,
+	CU_SLOT_BUFFER_TYPE* cu_pZcrd,
+	CU_SLOT_BUFFER_TYPE* cu_pZnrm,
+	CU_SLOT_BUFFER_TYPE* cu_nBed, //[1] bed cell count (zeroed by SlotData::SetZero)
+	bool bWriteBack)
 {
-	//Find nearby nonzero pxl to make bed structure. each thread takes care of 1 slot 
-	const int slotID		= blockIdx.x * blockDim.x + threadIdx.x;
-	if(slotID >= nSlot) return;
-	
-	const CU_ULInt nSlotData	= nSlot * CU_SLOT_CAPACITY_16;
-
-	CU_ULInt uliSlotIdx				= slotID;
-	CU_ULInt uliSlotDataIdx		= slotID * CU_SLOT_CAPACITY_16;
-
-	CU_SLOT_BUFFER_TYPE* memNPxl	= cu_nPixl	+ uliSlotIdx;
-	CU_SLOT_BUFFER_TYPE* memVo		= cu_Vo			+ uliSlotIdx;
-	CU_SLOT_BUFFER_TYPE* memVss		= cu_Vss		+ uliSlotIdx;
-	CU_SLOT_BUFFER_TYPE* memType	= cu_pType	+ uliSlotDataIdx;
-	CU_SLOT_BUFFER_TYPE* memZcrd	= cu_pZcrd	+ uliSlotDataIdx;
-	CU_SLOT_BUFFER_TYPE* memZnrm	= cu_pZnrm	+ uliSlotDataIdx;
-	int S_L = *memNPxl;
-	if (S_L > CU_SLOT_CAPACITY_16) S_L = CU_SLOT_CAPACITY_16;
-	
-	CU_SLOT_BUFFER_TYPE bottomMask = cu_bottomSolidMask(S_L, memType, memZcrd);
-	if(bottomMask != 0)
+	const int nVoxelY = nSlot / nVoxelX;
+	const int stride = blockDim.x * gridDim.x;
+	const int nIter = (nSlot + stride - 1) / stride;//same trip count for every lane, so the whole warp reaches the ballot
+	for (int it = 0; it < nIter; it++)
 	{
-		if( bedtype == enumBedType::ebtRaft && ((bottomMask & cu_typeBe) || (bottomMask & cu_typeSSA)) )
+		const int slotID = it * stride + blockIdx.x * blockDim.x + threadIdx.x;
+		bool bBed = false;
+		if (slotID < nSlot)
 		{
-			// raft can be generated below beta / SSA bottom pixels.
-		}
-		else
-		{
-			return;//pass. this slot already has a bottom solid/support pixel.
-		}
-	}
-
-
-	int Xcrd = slotID % nVoxelX;
-	int Ycrd = slotID / nVoxelX;
-	int I0 = max( Xcrd - int(outerRadius), 0);
-	int I1 = min( Xcrd + int(outerRadius), nVoxelX);
-	int J0 = max( Ycrd - int(outerRadius), 0);
-	int J1 = min( Ycrd + int(outerRadius), nVoxelX);
-
-	//compare distance to nearby target non-zero-type pxl
-	float min_dist = 1e5;
-	for( int i = I0 ; i < I1 ; i++)	
-	{
-		for( int j = J0 ; j < J1 ; j++)	
-		{
-			int slotID = j * nVoxelX + i;
-			SLOT_BUFFER_TYPE S_L_tgt = *(cu_nPixl + slotID);
-			if (S_L_tgt > CU_SLOT_CAPACITY_16) S_L_tgt = CU_SLOT_CAPACITY_16;
-			if(S_L_tgt > 0)
+			const int X = slotID % nVoxelX;
+			const int Y = slotID / nVoxelX;
+			const int I0 = max(X - R, 0), I1 = min(X + R, nVoxelX - 1);
+			const int J0 = max(Y - R, 0), J1 = min(Y + R, nVoxelY - 1);
+			int best = 0x7fffffff;
+			for (int j = J0; j <= J1; j++)
 			{
-				CU_ULInt uliSlotDataIdx_tgt		= slotID * CU_SLOT_CAPACITY_16;
-				CU_SLOT_BUFFER_TYPE* memType_tgt	= cu_pType	+ uliSlotDataIdx_tgt;
-				CU_SLOT_BUFFER_TYPE* memZcrd_tgt	= cu_pZcrd	+ uliSlotDataIdx_tgt;
-				CU_SLOT_BUFFER_TYPE bottomMask_tgt = cu_bottomSolidMask(S_L_tgt, memType_tgt, memZcrd_tgt);
-				float dist = cu_dist2D( Xcrd, Ycrd, i, j);
-				if( bottomMask_tgt != 0 )
+				for (int i = I0; i <= I1; i++)
 				{
-					min_dist = min( min_dist, dist);  
+					if (cu_bedSrc[j * nVoxelX + i] != 0)
+					{
+						const int d2 = (i - X) * (i - X) + (j - Y) * (j - Y);
+						if (d2 < best) best = d2;
+					}
 				}
-			}//end of if(S_L_tgt > 0)
-		}//end of for(j..)
-	}//end of for(i..)
-
-	if(min_dist > outerRadius) return;
-
-	bool bBedPxl = false;
-	if(     bedtype == enumBedType::ebtSkirt && min_dist > innerRadius) bBedPxl = true;
-	else if(bedtype == enumBedType::ebtBrim)   bBedPxl = true;  
-	else if(bedtype == enumBedType::ebtRaft)   bBedPxl = true;  
-
-	if(bBedPxl)	
-	{
-		// Keep the source slot buffers immutable while this kernel scans neighboring slots.
-		// Updating cu_nPixl/cu_pType here makes other slots observe schedule-dependent
-		// "last pixels". The orientation score only needs the bed contribution in Vss.
-		cu_Add(		memVss, 1);
+			}
+			bBed = cu_bedCellByRule(bedtype, best, O2, I2);
+			if (bBed && bWriteBack)
+			{//only this thread touches this slot; cu_bedSrc is never written here, so neighbours see no bed pixel
+				const int row = cu_nPixl[slotID];
+				if (row >= 0 && row < CU_SLOT_CAPACITY_16)
+				{
+					const CU_ULInt idx = CU_ULInt(slotID) * CU_SLOT_CAPACITY_16 + row;
+					cu_pType[idx] = cu_typeBed;
+					cu_pZcrd[idx] = 1;
+					cu_pZnrm[idx] = 0;
+					cu_nPixl[slotID] = row + 1;
+				}
+			}
+		}
+		const unsigned int mask = __ballot_sync(0xffffffffu, bBed);
+		if ((threadIdx.x & 31) == 0 && mask != 0) atomicAdd(cu_nBed, __popc(mask));
 	}
-
 }

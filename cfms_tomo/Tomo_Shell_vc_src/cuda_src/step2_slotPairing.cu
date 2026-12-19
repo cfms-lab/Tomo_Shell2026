@@ -193,7 +193,8 @@ template<typename T> __global__ void CU_SLOTPAIRING_BOUNDS cu_slotPairing_Stream
 	CU_SLOT_BUFFER_TYPE* cu_Vss ,
 	CU_SLOT_BUFFER_TYPE* cu_pType ,
 	CU_SLOT_BUFFER_TYPE* cu_pZcrd ,
-	CU_SLOT_BUFFER_TYPE* cu_pZnrm)
+	CU_SLOT_BUFFER_TYPE* cu_pZnrm,
+	CU_SLOT_BUFFER_TYPE* cu_bedSrc /* ★ NEW (this work) */)
 {
 	//(nWorksPerBlocks, 1, 1) x (CU_SLOT_PAIRING_CAPACITY_16 , CU_SLOTS_PER_WORK, 1)
 	const int thIDx = threadIdx.x;//[PAIRING_CAPACITY]
@@ -363,6 +364,8 @@ template<typename T> __global__ void CU_SLOTPAIRING_BOUNDS cu_slotPairing_Stream
 		{
 			cu_Exch(memVo + thIDy, 0);
 			cu_Exch(memVss + thIDy, 0);
+			// ★ NEW (this work): bed contact flag (rule below); a 1-row slot is not paired, so only a surface row at the plate counts.
+			cu_bedSrc[slotID0 + thIDy] = (slotLen == 1 && memZcrd[thIDy][0] <= 0 && memZnrm[thIDy][0] != 0) ? 1 : 0;
 		}
 		else
 		{
@@ -420,10 +423,27 @@ template<typename T> __global__ void CU_SLOTPAIRING_BOUNDS cu_slotPairing_Stream
 			}
 		}
 
+		// ★ NEW (this work): bed contact flag for cu_genBed (one rule with STomoSh_INT3::GenerateBed): a top/bottom surface
+		//   row at the plate (z <= 0 and nZ != 0, whatever the noise filter left in its type; vertical-wall rows with
+		//   nZ == 0 do not count, CPU and CUDA rasterize them differently), or an explicit support pair still open at the
+		//   bottom (support reaching the plate). Taken from the pairing state here, so it does not depend on whether the
+		//   rows are written back (sweeps do not) or on room for the bottom SSA row.
+		{
+			bool meshAtPlate = false;
+			for (int p = 0; p < slotLen; p++)
+			{
+				if (memZcrd[thIDy][p] <= 0 && memZnrm[thIDy][p] != 0) { meshAtPlate = true; break; }
+			}
+			cu_bedSrc[slotID0 + thIDy] = (meshAtPlate || bExplicitPairStarted) ? 1 : 0;
+		}
+
 		if (bExplicitPairStarted && slotLen < CU_SLOT_PAIRING_CAPACITY_16)
 		{
 			int bottomIdx = slotLen;
-			cu_Add(memNPxl + thIDy, 1);
+			// ★ NEW (this work): the global count grows only when the pixel is written back (bWriteBack). In sweeps it
+			//   was counted but never written, so cu_genBed read a stale row: zero in ordinary slots, but a leftover
+			//   claimed pixel in truncated/repaired slots, which depended on claim order (E8: Mss changed run to run).
+			if (bWriteBack) cu_Add(memNPxl + thIDy, 1);
 #ifdef _CUDA_USE_NONZERO_SLOTBUFFER_ONLY
 			S_L[thIDy]++;
 #endif
@@ -435,7 +455,7 @@ template<typename T> __global__ void CU_SLOTPAIRING_BOUNDS cu_slotPairing_Stream
 		if (bImplicitPairStarted && slotLen < CU_SLOT_PAIRING_CAPACITY_16)
 		{
 			int bottomIdx = slotLen;
-			cu_Add(memNPxl + thIDy, 1);
+			if (bWriteBack) cu_Add(memNPxl + thIDy, 1);//★ NEW (this work): see the bottom SSA pixel above
 #ifdef _CUDA_USE_NONZERO_SLOTBUFFER_ONLY
 			S_L[thIDy]++;
 #endif
@@ -508,5 +528,5 @@ void DoNothing(void)
 	CU_SLOT_BUFFER_TYPE* _P = nullptr;
 	cu_slotPairing	<CU_SLOT_BUFFER_TYPE> << <0 , 0 >> > (_P , _P , _P , _P , _P , _P , shouldSwap , 0 , 0);
 
-	cu_slotPairing_Streamed<CU_SLOT_BUFFER_TYPE> << <1 , 1 >> > (0 , shouldSwap , 0 , true , false , _P , _P , _P , _P , _P , _P);
+	cu_slotPairing_Streamed<CU_SLOT_BUFFER_TYPE> << <1 , 1 >> > (0 , shouldSwap , 0 , true , false , _P , _P , _P , _P , _P , _P , _P);//★ NEW (this work): + cu_bedSrc
 }

@@ -26,4 +26,5 @@ template<typename T> __global__ void CU_SLOTPAIRING_BOUNDS cu_slotPairing_Stream
 	CU_SLOT_BUFFER_TYPE*  cu_Vss, 
 	CU_SLOT_BUFFER_TYPE* cu_pType , 
 	CU_SLOT_BUFFER_TYPE* cu_pZcrd , 
-	CU_SLOT_BUFFER_TYPE* cu_pZnrm);
+	CU_SLOT_BUFFER_TYPE* cu_pZnrm,
+	CU_SLOT_BUFFER_TYPE* cu_bedSrc /* ★ NEW (this work): [nSlot] bed contact flags, see step2_slotPairing.cu */);

@@ -63,26 +63,36 @@ INT16* pxlsToDat2i(TPVector& pxls, MESH_ELE_ID_TYPE& n_pxl)
 	return _Data2i;
 }
 
-INT16*       getpData2i(Tomo::enumPixelType iSubPixel) { return ::pData2i[static_cast<int>(iSubPixel)];}
-MESH_ELE_ID_TYPE  getnData2i(Tomo::enumPixelType iSubPixel) { return ::nData2i[static_cast<int>(iSubPixel)];}
+// ★ NEW (this work): 0 / nullptr when no call result is held (before the first call, after OnDestroy). OnDestroy now frees
+//   nData2i too, so these used to dereference NULL there (before the leak fix they returned stale counts).
+INT16*       getpData2i(Tomo::enumPixelType iSubPixel) { return (::pData2i == nullptr) ? nullptr : ::pData2i[static_cast<int>(iSubPixel)];}
+MESH_ELE_ID_TYPE  getnData2i(Tomo::enumPixelType iSubPixel) { return (::nData2i == nullptr) ? 0 : ::nData2i[static_cast<int>(iSubPixel)];}
 FLOAT32* getMss(void) { return ::Mss;}
 FLOAT32* getMo(void)  { return ::Mo; }
 FLOAT32* getVtc(void) { return ::Vtc; }
 FLOAT32* getVolMassInfo(void) { 	return ::VolMassInfo.dData; }
 FLOAT32* getMat4x4(void) { return ::g_mat4x4;}
 
-void  OnDestroy(void)
+// ★ NEW (this work): the result buffers of the previous call are freed at the start of the next call (and in OnDestroy).
+//   They used to be re-allocated on every call without being freed. Python copies them right after each call.
+static void freeCallResults(void)
 {
-	if(pData2i!=nullptr)
+	if (pData2i != nullptr)
 	{
-		for (int i = 0; i < static_cast<int>(enumPixelType::eptNumberOfSubPixels); i++)    {      if(pData2i[i] != nullptr) delete[] pData2i[i];    }
-		delete[] pData2i;    pData2i = nullptr;
+		for (int i = 0; i < g_nPixelType; i++) { if (pData2i[i] != nullptr) delete[] pData2i[i]; }
+		delete[] pData2i;  pData2i = nullptr;
 	}
-	vtx = nullptr;  nrm = nullptr;  tri = nullptr;
-	if (Mss != nullptr) { delete[] Mss;  Mss = nullptr;  }
+	if (nData2i != nullptr) { delete[] nData2i;  nData2i = nullptr; }
+	if (Mss != nullptr) { delete[] Mss;  Mss = nullptr; }
 	if (Mo != nullptr)  { delete[] Mo;   Mo = nullptr; }
 	if (Vtc != nullptr) { delete[] Vtc;  Vtc = nullptr; }
-	if(g_mat4x4!=nullptr) { delete[] g_mat4x4; g_mat4x4 = nullptr;}
+	if (g_mat4x4 != nullptr) { delete[] g_mat4x4; g_mat4x4 = nullptr; }
+}
+
+void  OnDestroy(void)
+{
+	freeCallResults();//★ NEW (this work): also frees nData2i, which OnDestroy used to miss
+	vtx = nullptr;  nrm = nullptr;  tri = nullptr;
 
 	cudaDeviceReset();
 }
@@ -137,6 +147,7 @@ MESH_ELE_ID_TYPE  _TomoSh_Function_Call(
 	std::cout << "Warning:: __DEBUG__MODE__";
 	#endif
 
+	freeCallResults();//★ NEW (this work)
 	S3DPrinterInfo info(_float32_info_x12, _int32_info_x11, _tri, _vtx, _vtx_nrm, _tri_nrm, _chull_tri, _cvhull_vtx, _chull_trinrm, 0, 0, 0);//takes some memory.
 
 #ifdef _USE_CUDA_FOR_TOMONV
@@ -265,6 +276,7 @@ MESH_ELE_ID_TYPE  _TomoSh_Function_Call(
 	{
 		TPVector tmp_pxls = pNV[0].GetSSPixels(info.bUseExplicitSS);
 		int _SS = static_cast<int>(enumPixelType::eptSS);
+		if (pData2i[_SS] != nullptr) delete[] pData2i[_SS];//★ NEW (this work): was overwritten without being freed
 		pData2i[_SS] = pxlsToDat2i(tmp_pxls, nData2i[_SS]);
 	}
 
@@ -360,6 +372,7 @@ void  saveSTL(int nTri, FLOAT32 *_flattri)
 
 MESH_ELE_ID_TYPE  TomoSh_CUDA(FLOAT32* _float32_info_x12, MESH_ELE_ID_TYPE* _int32_info_x11, FLOAT32* _YPR, MESH_ELE_ID_TYPE* _tri, FLOAT32* _vtx, FLOAT32* _vtx_nrm, FLOAT32* _tri_nrm, MESH_ELE_ID_TYPE* _chull_tri, FLOAT32* _chull_vtx, FLOAT32* _chull_trinrm)
 {
+	freeCallResults();//★ NEW (this work)
 	STomoSh_CUDA  Cuda1;
 	S3DPrinterInfo& P_info = Cuda1.printer_info;
 
@@ -393,10 +406,11 @@ MESH_ELE_ID_TYPE  TomoSh_CUDA(FLOAT32* _float32_info_x12, MESH_ELE_ID_TYPE* _int
 		Cuda1.bWriteBackPxlsForRendering = true;
 		P_info.GetYPR4x3Matrix(optYPR, nCHullVtx, _chull_vtx);//prepare rotation matrices
 		Cuda1.Run(nullptr, nullptr);
-
-		::g_mat4x4 = identity4x4();//DEBUG
-		memcpy(::g_mat4x4, P_info.YPR_m4x3, sizeof(FLOAT32) * 4*3);
 	}
+	// ★ NEW (this work): g_mat4x4 is set for nYPR == 1 too (it was left NULL, or stale from an earlier call).
+	//   For nYPR == 1, YPR_m4x3 already holds the matrix of the only direction.
+	::g_mat4x4 = identity4x4();
+	memcpy(::g_mat4x4, P_info.YPR_m4x3, sizeof(FLOAT32) * 4*3);
 
 	//deliver pxl data to python
 	::VolMassInfo = Cuda1.vm_info;//for debug. deliver volume/mass data to python's Print_tabbed() function. 

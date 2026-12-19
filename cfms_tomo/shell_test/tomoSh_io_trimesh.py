@@ -49,14 +49,24 @@ Cptr1i  = ct.POINTER(ct.c_short)#16bit
 Cptr1iL  = ct.POINTER(ct.c_long)#32bit. for element IDs'
 Cptr1d  = ct.POINTER(ct.c_float)#32bit
 
+# ★ NEW (this work): the DLL reads every array as one flat, row-major (C-ordered) buffer of a fixed type.
+#   trimesh 4.4.0 returns vertex_normals in Fortran order and .astype keeps it; such an array used to
+#   pass silently and the DLL read scrambled, non-unit normals. Refuse a wrong layout or type instead.
+def _dll_buffer( X, dtype):
+	if X.dtype != dtype:
+		raise TypeError('DLL array must be %s, got %s' % (np.dtype(dtype), X.dtype))
+	if not X.flags['C_CONTIGUOUS']:
+		raise ValueError('DLL array must be C-contiguous (use np.ascontiguousarray); got strides %s' % (X.strides,))
+	return X
+
 def np_to_Cptr1i( X):
-	return X.ctypes.data_as(Cptr1i)
+	return _dll_buffer(X, np.int16).ctypes.data_as(Cptr1i)
 
 def np_to_Cptr1iL( X):
-	return X.ctypes.data_as(Cptr1iL)
+	return _dll_buffer(X, np.int32).ctypes.data_as(Cptr1iL)
 
 def np_to_Cptr1d( X):
-	return X.ctypes.data_as(Cptr1d)
+	return _dll_buffer(X, np.float32).ctypes.data_as(Cptr1d)
 
 def Cptr1i_to_np(ptr, rows):
 	if rows == 0:
@@ -408,10 +418,13 @@ def Print(self):
 #--------------------------------------------------------------
 #finding optimals
 
-def smallestN_indices(data1D, N, maintain_order=False):#find N optimal values in list 'a', neglecting duplicate values
-	data1D = np.round(data1D * 10. ) * 0.1
-	best_IDs = data1D.argsort()
-	worst_IDs = data1D.argsort()[::-1]
+def smallestN_indices(data1D, N, maintain_order=False):#find N optimal (smallest) and N worst (largest) values
+	# ★ NEW (this work): rank the exact values. The old code rounded to 0.1 g first and used an unstable sort,
+	#   so every direction under 0.05 g tied at 0 and an arbitrary one was returned instead of the minimum.
+	#   Stable sorts: equal values go to the lowest direction index, for both best and worst.
+	data1D = np.asarray(data1D)
+	best_IDs = np.argsort(data1D, kind='stable')
+	worst_IDs = np.argsort(-data1D, kind='stable')
 	if best_IDs.size >=N:
 		return (best_IDs[:N],worst_IDs[:N])
 	return (best_IDs, worst_IDs)
@@ -542,16 +555,17 @@ def LoadInputMesh(filename):
 	mesh0.vertices = mesh0.vertices - g_mesh0_center
 	global g_mesh0_surface_area
 	g_mesh0_surface_area = mesh0.area
-	vtx   = np.asarray( mesh0.vertices).astype(np.float32) # 'TOMO_FLOAT32' type of C++ Dll.
-	tri   = np.asarray( mesh0.faces).astype(np.int32)  # 'MESH_ELE_ID_TYPE' type of C++ Dll.
-	tri_nrm   = np.asarray( mesh0.face_normals).astype(np.float32) # 'TOMO_FLOAT32' type of C++ Dll.
-	vtx_nrm   = np.asarray( mesh0.vertex_normals).astype(np.float32)
+	# ★ NEW (this work): order='C' on every DLL array (vertex_normals comes Fortran-ordered from trimesh 4.4.0).
+	vtx   = np.array( mesh0.vertices, dtype=np.float32, order='C') # 'TOMO_FLOAT32' type of C++ Dll.
+	tri   = np.array( mesh0.faces, dtype=np.int32, order='C')  # 'MESH_ELE_ID_TYPE' type of C++ Dll.
+	tri_nrm   = np.array( mesh0.face_normals, dtype=np.float32, order='C') # 'TOMO_FLOAT32' type of C++ Dll.
+	vtx_nrm   = np.array( mesh0.vertex_normals, dtype=np.float32, order='C')
 	tri_area  = getMeshTriArea( vtx, tri)
 	# Compute convex hull using trimesh
 	chull = mesh0.convex_hull
-	chull_tri   = np.asarray( chull.faces).astype(np.int32)  # 'MESH_ELE_ID_TYPE' type of C++ Dll.
-	chull_vtx = np.array(chull.vertices).astype(np.float32)
-	chull_trinrm   = np.asarray( chull.face_normals).astype(np.float32) # 'TOMO_FLOAT32' type of C++ Dll.
+	chull_tri   = np.array( chull.faces, dtype=np.int32, order='C')  # 'MESH_ELE_ID_TYPE' type of C++ Dll.
+	chull_vtx = np.array( chull.vertices, dtype=np.float32, order='C')
+	chull_trinrm   = np.array( chull.face_normals, dtype=np.float32, order='C') # 'TOMO_FLOAT32' type of C++ Dll.
 	tr_center   = np.average( vtx[tri], axis=1).astype(np.float32)
 	global g_input_mesh_filename
 	g_input_mesh_filename = filename

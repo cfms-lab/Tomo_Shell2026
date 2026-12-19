@@ -59,6 +59,10 @@ __device__  __inline__ CU_SLOT_BUFFER_TYPE  cu_getBaryCoordZ(
 	}
 	return -1;
 }
+// ★ NEW (this work): slot-key helpers shared by cu_insertSlotPixel_SetBit and cu_repairOverflowSlots.
+__device__ __forceinline__ int cu_clampSlotNz(int nZ) { return max(-2047, min(2047, nZ)); }
+__device__ __forceinline__ int cu_packSlotKey(int z, int nZc) { return ((z + 8) << 12) | (nZc + 2048); }
+
 __device__ __inline__ void cu_insertSlotPixel_SetBit(
 	CU_SLOT_BUFFER_TYPE* memNPxl,
 	CU_SLOT_BUFFER_TYPE* cu_pKey,
@@ -70,7 +74,9 @@ __device__ __inline__ void cu_insertSlotPixel_SetBit(
 	int triID,
 	int z,
 	int nZ,
-	CU_SLOT_BUFFER_TYPE type)
+	CU_SLOT_BUFFER_TYPE type,
+	int* cu_dropCount = nullptr,
+	int* cu_dropLog = nullptr)
 {
 	//Lock-free de-duplicating insert (linear probing within the slot's row).
 	//(z,nZ) is packed into one nonzero key so an entry is claimed with a single
@@ -82,7 +88,13 @@ __device__ __inline__ void cu_insertSlotPixel_SetBit(
 	//cu_pTri keeps the smallest inserting (parent) triangle ID per entry; the
 	//truncate pass uses it to emulate the CPU's sequential-insertion capacity.
 	//z >= -8 (shell offset can push a few voxels below 0), |nZ| <= ~1000.
-	const CU_SLOT_BUFFER_TYPE key = ((z + 8) << 12) | (nZ + 1024);//nonzero for all valid inputs
+	// ★ NEW (this work): nZ is clamped to [-2047, 2047] and offset by 2048 (was: no clamp, + 1024).
+	//   With nZ < -1024 the old (nZ + 1024) was a negative int, the OR wiped the z bits, and pixels with the same nZ
+	//   but different z merged into whichever thread claimed the entry first -> Mss changed from run to run.
+	//   Non-unit normals (e.g. a Fortran-ordered normal array read as xyz) reach |nZ| ~1732.
+	//   Unit normals give |nZ| <= 1000: no clamp, same key order (no carry into the z field) -> unchanged results.
+	nZ = cu_clampSlotNz(nZ);
+	const CU_SLOT_BUFFER_TYPE key = cu_packSlotKey(z, nZ);//nonzero for every nZ after the clamp
 	const CU_ULInt row0 = (CU_ULInt)slot_ID * CU_SLOT_CAPACITY_16;
 	for (int p = 0; p < CU_SLOT_CAPACITY_16; p++)
 	{
@@ -106,6 +118,18 @@ __device__ __inline__ void cu_insertSlotPixel_SetBit(
 		}
 	}
 	//slot full of other keys: pixel dropped (capacity overflow; shows up as sat/maxLen in the slot-input debug counters)
+	// ★ NEW (this work): log the drop (slot, triangle, key) for cu_repairOverflowSlots. The log is three arrays of
+	//   CU_DROPLOG_CAPACITY ints; drops past the capacity are only counted (the repair then rescans instead).
+	if (cu_dropCount != nullptr)
+	{
+		const int i = atomicAdd(cu_dropCount, 1);
+		if (i < CU_DROPLOG_CAPACITY)
+		{
+			cu_dropLog[i] = slot_ID;
+			cu_dropLog[CU_DROPLOG_CAPACITY + i] = triID;
+			cu_dropLog[2 * CU_DROPLOG_CAPACITY + i] = key;
+		}
+	}
 }
 
 __device__ __inline__ CU_SLOT_BUFFER_TYPE cu_typeFromNz_CPUThreshold(int nZ)
@@ -437,6 +461,74 @@ __device__ __inline__ CU_SLOT_BUFFER_TYPE cu_typeFromNz_CPUThreshold(int nZ)
 	//>99% of threads idle and pays 10^6 block launches per orientation. One 32-lane warp
 	//per triangle (8 triangles per 256-thread block) covers the same AABB with a strided
 	//loop; the per-pixel arithmetic is kept expression-identical so results do not change.
+	// ★ NEW (this work): per-triangle setup, per-pixel test and small-triangle centroid of cu_rotVoxelOriginal_WarpPerTri,
+	//   moved out of the kernel unchanged so that cu_repairOverflowSlots makes exactly the same float decisions.
+	struct cu_WptTri { float tri[9]; float rnz0, rnz1, rnz2; int x0, y0, x1, y1; };
+
+	__device__ __forceinline__ void cu_wptSetupTri(float* m4x3, int triID, int* cu_tri0, float* cu_vtx0, float* cu_vtxNrm0, cu_WptTri& T)
+	{
+		float nrm[9];
+		#pragma unroll
+		for (int k = 0; k < 3; k++)
+		{
+			const int vid = cu_tri0[triID * 3 + k];
+			T.tri[k * 3 + 0] = cu_vtx0[vid * 3 + 0];
+			T.tri[k * 3 + 1] = cu_vtx0[vid * 3 + 1];
+			T.tri[k * 3 + 2] = cu_vtx0[vid * 3 + 2];
+			nrm[k * 3 + 0] = cu_vtxNrm0[vid * 3 + 0];
+			nrm[k * 3 + 1] = cu_vtxNrm0[vid * 3 + 1];
+			nrm[k * 3 + 2] = cu_vtxNrm0[vid * 3 + 2];
+		}
+		#pragma unroll
+		for (int k = 0; k < 3; k++)
+		{
+			cu_matrixOp(m4x3, &T.tri[k * 3]);
+			T.tri[k * 3 + 0] += cu_fMARGIN;
+			T.tri[k * 3 + 1] += cu_fMARGIN;
+			T.tri[k * 3 + 2] += cu_fMARGIN;
+		}
+
+		float minx = min(min(T.tri[0], T.tri[3]), T.tri[6]);
+		float miny = min(min(T.tri[1], T.tri[4]), T.tri[7]);
+		float maxx = max(max(T.tri[0], T.tri[3]), T.tri[6]);
+		float maxy = max(max(T.tri[1], T.tri[4]), T.tri[7]);
+		T.x0 = int(minx);
+		T.y0 = int(miny);
+		T.x1 = int(maxx);
+		T.y1 = int(maxy);
+
+		T.rnz0 = m4x3[8] * nrm[0] + m4x3[9] * nrm[1] + m4x3[10] * nrm[2];
+		T.rnz1 = m4x3[8] * nrm[3] + m4x3[9] * nrm[4] + m4x3[10] * nrm[5];
+		T.rnz2 = m4x3[8] * nrm[6] + m4x3[9] * nrm[7] + m4x3[10] * nrm[8];
+	}
+
+	//pixel (x, y) of the triangle's AABB: inside the voxel grid and the triangle -> its z and nZ
+	__device__ __forceinline__ bool cu_wptPixelHit(cu_WptTri& T, int x, int y, int nVoxelX, int& new_z, int& new_nZ)
+	{
+		float vxl_global_crd[2] = { x + cu_fMARGIN + cu_HALF_VOXEL_SIZE, y + cu_fMARGIN + cu_HALF_VOXEL_SIZE };
+		if (vxl_global_crd[0] < 0 || vxl_global_crd[1] < 0 || vxl_global_crd[0] >= nVoxelX || vxl_global_crd[1] >= nVoxelX) return false;
+		float u = -1.f, v = -1.f, w = -1.f;
+		if (!cu_getBaryCoord2D(vxl_global_crd, &T.tri[0], &T.tri[3], &T.tri[6], u, v, w)) return false;
+		new_z = int(u * T.tri[2] + v * T.tri[5] + w * T.tri[8]);
+		new_nZ = int((u * T.rnz0 + v * T.rnz1 + w * T.rnz2) * cu_fNORMALFACTOR);
+		return true;
+	}
+
+	//a triangle that hit no pixel centre puts one pixel at its centroid (same as the block version / CPU triVoxel)
+	__device__ __forceinline__ bool cu_wptCentroid(cu_WptTri& T, int nVoxelX, int& slot_ID, int& new_z, int& new_nZ)
+	{
+		float cx = (T.tri[0] + T.tri[3] + T.tri[6]) * 0.333333f;
+		float cy = (T.tri[1] + T.tri[4] + T.tri[7]) * 0.333333f;
+		float cz = (T.tri[2] + T.tri[5] + T.tri[8]) * 0.333333f;
+		int ix = int(cx);
+		int iy = int(cy);
+		if (!(ix >= 0 && iy >= 0 && ix < nVoxelX && iy < nVoxelX)) return false;
+		slot_ID = iy * nVoxelX + ix;
+		new_z = int(cz);
+		new_nZ = int(T.rnz0 * cu_fNORMALFACTOR);
+		return true;
+	}
+
 	__global__ void cu_rotVoxelOriginal_WarpPerTri(
 		int nVoxelX, int nYPR, int nTri, int yprID,
 		float* cu_m4x3, int* cu_tri0, float* cu_vtx0, float* cu_vtxNrm0,
@@ -448,7 +540,9 @@ __device__ __inline__ CU_SLOT_BUFFER_TYPE cu_typeFromNz_CPUThreshold(int nZ)
 		CU_SLOT_BUFFER_TYPE* cu_pZcrd,
 		CU_SLOT_BUFFER_TYPE* cu_pZnrm,
 		bool bShellMesh,
-		int shell_z_offset)
+		int shell_z_offset,
+		int* cu_dropCount,
+		int* cu_dropLog)
 	{
 		const int triID = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
 		const int lane = threadIdx.x & 31;
@@ -458,63 +552,28 @@ __device__ __inline__ CU_SLOT_BUFFER_TYPE cu_typeFromNz_CPUThreshold(int nZ)
 		#pragma unroll
 		for (int i = 0; i < CU_MATRIX_SIZE_12; i++) { m4x3[i] = cu_m4x3[yprID * CU_MATRIX_SIZE_12 + i]; }
 
-		float tri[9], nrm[9];//all lanes hold the (redundant) triangle: broadcast loads, no shared mem / syncs
-		#pragma unroll
-		for (int k = 0; k < 3; k++)
-		{
-			const int vid = cu_tri0[triID * 3 + k];
-			tri[k * 3 + 0] = cu_vtx0[vid * 3 + 0];
-			tri[k * 3 + 1] = cu_vtx0[vid * 3 + 1];
-			tri[k * 3 + 2] = cu_vtx0[vid * 3 + 2];
-			nrm[k * 3 + 0] = cu_vtxNrm0[vid * 3 + 0];
-			nrm[k * 3 + 1] = cu_vtxNrm0[vid * 3 + 1];
-			nrm[k * 3 + 2] = cu_vtxNrm0[vid * 3 + 2];
-		}
-		#pragma unroll
-		for (int k = 0; k < 3; k++)
-		{
-			cu_matrixOp(m4x3, &tri[k * 3]);
-			tri[k * 3 + 0] += cu_fMARGIN;
-			tri[k * 3 + 1] += cu_fMARGIN;
-			tri[k * 3 + 2] += cu_fMARGIN;
-		}
-
-		float minx = min(min(tri[0], tri[3]), tri[6]);
-		float miny = min(min(tri[1], tri[4]), tri[7]);
-		float maxx = max(max(tri[0], tri[3]), tri[6]);
-		float maxy = max(max(tri[1], tri[4]), tri[7]);
-		int x0 = int(minx);
-		int y0 = int(miny);
-		int x1 = int(maxx);
-		int y1 = int(maxy);
-
-		float rnz0 = m4x3[8] * nrm[0] + m4x3[9] * nrm[1] + m4x3[10] * nrm[2];
-		float rnz1 = m4x3[8] * nrm[3] + m4x3[9] * nrm[4] + m4x3[10] * nrm[5];
-		float rnz2 = m4x3[8] * nrm[6] + m4x3[9] * nrm[7] + m4x3[10] * nrm[8];
+		cu_WptTri T;//all lanes hold the (redundant) triangle: broadcast loads, no shared mem / syncs
+		cu_wptSetupTri(m4x3, triID, cu_tri0, cu_vtx0, cu_vtxNrm0, T);
 
 		int nHits = 0;
-		const int aabbW = x1 - x0 + 1;
-		const int nPix = aabbW * (y1 - y0 + 1);
+		const int aabbW = T.x1 - T.x0 + 1;
+		const int nPix = aabbW * (T.y1 - T.y0 + 1);
 		for (int i = lane; i < nPix; i += 32)
 		{
-			const int x = x0 + i % aabbW;
-			const int y = y0 + i / aabbW;
-			float vxl_global_crd[2] = { x + cu_fMARGIN + cu_HALF_VOXEL_SIZE, y + cu_fMARGIN + cu_HALF_VOXEL_SIZE };
-			if (vxl_global_crd[0] < 0 || vxl_global_crd[1] < 0 || vxl_global_crd[0] >= nVoxelX || vxl_global_crd[1] >= nVoxelX) continue;
-			float u = -1.f, v = -1.f, w = -1.f;
-			if (cu_getBaryCoord2D(vxl_global_crd, &tri[0], &tri[3], &tri[6], u, v, w))
+			const int x = T.x0 + i % aabbW;
+			const int y = T.y0 + i / aabbW;
+			int new_z, new_nZ;
+			if (cu_wptPixelHit(T, x, y, nVoxelX, new_z, new_nZ))
 			{
 				int slot_ID = y * nVoxelX + x;
-				int new_z = int(u * tri[2] + v * tri[5] + w * tri[8]);
-				int new_nZ = int((u * rnz0 + v * rnz1 + w * rnz2) * cu_fNORMALFACTOR);
 				CU_SLOT_BUFFER_TYPE* memNPxl = cu_nPixel + slot_ID;
 				cu_insertSlotPixel_SetBit(memNPxl, cu_pKey, cu_pTri, cu_pType, cu_pZcrd, cu_pZnrm, slot_ID, triID,
-					new_z, new_nZ, cu_typeFromNz_CPUThreshold(new_nZ));
+					new_z, new_nZ, cu_typeFromNz_CPUThreshold(new_nZ), cu_dropCount, cu_dropLog);
 				if (bShellMesh && shell_z_offset > 0)
 				{
 					cu_insertSlotPixel_SetBit(memNPxl, cu_pKey, cu_pTri, cu_pType, cu_pZcrd, cu_pZnrm, slot_ID, triID,
 						(new_nZ >= 0) ? new_z - shell_z_offset : new_z + shell_z_offset,
-						new_nZ * -1, cu_typeFromNz_CPUThreshold(new_nZ * -1));
+						new_nZ * -1, cu_typeFromNz_CPUThreshold(new_nZ * -1), cu_dropCount, cu_dropLog);
 				}
 				nHits++;
 			}
@@ -526,27 +585,258 @@ __device__ __inline__ CU_SLOT_BUFFER_TYPE cu_typeFromNz_CPUThreshold(int nZ)
 			if (cu_triHitCount != nullptr) cu_triHitCount[triID] = nHits;
 			if (nHits == 0)//very small triangle: force its centroid pixel (same as the block version / CPU triVoxel)
 			{
-				float cx = (tri[0] + tri[3] + tri[6]) * 0.333333f;
-				float cy = (tri[1] + tri[4] + tri[7]) * 0.333333f;
-				float cz = (tri[2] + tri[5] + tri[8]) * 0.333333f;
-				int ix = int(cx);
-				int iy = int(cy);
-				if (ix >= 0 && iy >= 0 && ix < nVoxelX && iy < nVoxelX)
+				int slot_ID, new_z, new_nZ;
+				if (cu_wptCentroid(T, nVoxelX, slot_ID, new_z, new_nZ))
 				{
-					int slot_ID = iy * nVoxelX + ix;
-					int new_z = int(cz);
-					int new_nZ = int(rnz0 * cu_fNORMALFACTOR);
 					CU_SLOT_BUFFER_TYPE* memNPxl = cu_nPixel + slot_ID;
 					cu_insertSlotPixel_SetBit(memNPxl, cu_pKey, cu_pTri, cu_pType, cu_pZcrd, cu_pZnrm, slot_ID, triID,
-						new_z, new_nZ, cu_typeFromNz_CPUThreshold(new_nZ));
+						new_z, new_nZ, cu_typeFromNz_CPUThreshold(new_nZ), cu_dropCount, cu_dropLog);
 					if (bShellMesh && shell_z_offset > 0)
 					{
 						cu_insertSlotPixel_SetBit(memNPxl, cu_pKey, cu_pTri, cu_pType, cu_pZcrd, cu_pZnrm, slot_ID, triID,
 							(new_nZ >= 0) ? new_z - shell_z_offset : new_z + shell_z_offset,
-							new_nZ * -1, cu_typeFromNz_CPUThreshold(new_nZ * -1));
+							new_nZ * -1, cu_typeFromNz_CPUThreshold(new_nZ * -1), cu_dropCount, cu_dropLog);
 					}
 				}
 			}
+		}
+	}
+
+	// ★ NEW (this work): rebuild one slot by visiting every triangle in ascending ID (one warp; fallback of
+	//   cu_repairOverflowSlots when the drop log is incomplete). Uses the rasterizer's own float code
+	//   (cu_wptSetupTri / cu_wptPixelHit / cu_wptCentroid; cu_triHitCount from the rasterizer decides the centroid case),
+	//   takes each triangle's key(s) in ascending key order, skips keys already kept and stops at keepN: the first keepN
+	//   distinct keys in (triangle, key) order = what truncation keeps had nothing been dropped. Returns the number kept;
+	//   the keys and triangles are in sKey/sTri (shared, length >= keepN, keepN <= 64).
+	__device__ int cu_repairSlotByRescan(
+		int slotID, int nVoxelX, int nTri, int keepN, float* m4x3,
+		int* cu_tri0, float* cu_vtx0, float* cu_vtxNrm0, int* cu_triHitCount,
+		bool bShellMesh, int shell_z_offset,
+		int* sKey, int* sTri)
+	{
+		const unsigned FULL = 0xffffffffu;
+		const int lane = threadIdx.x & 31;
+		const int sx = slotID % nVoxelX;
+		const int sy = slotID / nVoxelX;
+		int n = 0;//keys kept so far (warp-uniform)
+		for (int base = 0; base < nTri && n < keepN; base += 32)
+		{
+			const int t = base + lane;
+			bool hit = false;
+			int z0 = 0, nz0 = 0;
+			if (t < nTri)
+			{
+				cu_WptTri T;
+				cu_wptSetupTri(m4x3, t, cu_tri0, cu_vtx0, cu_vtxNrm0, T);
+				if (cu_triHitCount[t] > 0)
+					hit = (sx >= T.x0 && sx <= T.x1 && sy >= T.y0 && sy <= T.y1) && cu_wptPixelHit(T, sx, sy, nVoxelX, z0, nz0);
+				else
+				{
+					int cslot = -1;
+					hit = cu_wptCentroid(T, nVoxelX, cslot, z0, nz0) && (cslot == slotID);
+				}
+			}
+			unsigned mask = __ballot_sync(FULL, hit);
+			while (mask != 0u && n < keepN)//hitting triangles in ascending ID (lane order)
+			{
+				const int src = __ffs(mask) - 1;
+				mask &= mask - 1u;
+				const int z = __shfl_sync(FULL, z0, src);
+				const int nzRaw = __shfl_sync(FULL, nz0, src);
+				int ck[2], nc = 1;
+				ck[0] = cu_packSlotKey(z, cu_clampSlotNz(nzRaw));
+				if (bShellMesh && shell_z_offset > 0)
+				{
+					ck[1] = cu_packSlotKey((nzRaw >= 0) ? z - shell_z_offset : z + shell_z_offset, cu_clampSlotNz(nzRaw * -1));
+					nc = 2;
+					if ((unsigned)ck[1] < (unsigned)ck[0]) { const int tk = ck[0]; ck[0] = ck[1]; ck[1] = tk; }//truncation order
+				}
+				for (int c = 0; c < nc && n < keepN; c++)
+				{
+					const bool dup = (lane < n && sKey[lane] == ck[c]) || (lane + 32 < n && sKey[lane + 32] == ck[c]);
+					if (__any_sync(FULL, dup)) continue;//key already kept by a lower triangle ID
+					if (lane == 0) { sKey[n] = ck[c]; sTri[n] = base + src; }
+					__syncwarp();
+					n++;
+				}
+			}
+		}
+		return n;
+	}
+
+	// ★ NEW (this work): deterministic rebuild of slots that overflowed CU_SLOT_CAPACITY_16.
+	//   cu_insertSlotPixel_SetBit drops a pixel once its slot is full, and which pixels come last depends on thread
+	//   scheduling, so on meshes whose columns cross many triangles the truncated slot - and Mo/Mss - changed from run
+	//   to run (E8: ~2000 of 5329 directions). Truncation keeps the keepN smallest (min triangle ID, key) per slot.
+	//   The default rasterizer logs every dropped (slot, triangle, key); cu_truncateSlots lists the slots that reached
+	//   repairFrom entries instead of cutting them; this kernel (one block per listed slot, grid-stride over the list)
+	//   takes the keepN smallest (triangle, key) among the slot's stored entries and its logged drops, one per key:
+	//   what truncation would keep had nothing been dropped. A dropped key is never in the row (keys are write-once and
+	//   the probe saw all CU_SLOT_CAPACITY_16 entries), so stored and logged keys do not overlap.
+	//   Filter: T = the keepN-th smallest stored priority. The result's threshold is <= T, and a dropped key is kept
+	//   only if its smallest logged entry is below it, so only drops with priority < T are candidates (E8 logs ~1850
+	//   drops per overflowed slot; without the filter most slots overflowed the candidate buffer).
+	//   If the log overflowed, a slot has more than CU_REPAIR_MAX_CAND candidates, or bForceRescan (check knob), the
+	//   slot is rebuilt by cu_repairSlotByRescan instead. Assumes z in [-8, 1015] (key < 2^22), as truncation does.
+	//   cu_ovfCount: [0] listed slots, [1] dropped pixels (may exceed the log capacity). The log arrays are 16-byte
+	//   aligned (read as int4).
+	__global__ void __launch_bounds__(CU_REPAIR_THREADS) cu_repairOverflowSlots(
+		int nVoxelX, int nYPR, int nTri, int yprID, int keepN, int bForceRescan,
+		int* cu_ovfCount, int* cu_repairList, int* cu_dropLog,
+		float* cu_m4x3, int* cu_tri0, float* cu_vtx0, float* cu_vtxNrm0,
+		int* cu_triHitCount,
+		CU_SLOT_BUFFER_TYPE* cu_nPixel,
+		CU_SLOT_BUFFER_TYPE* cu_pKey,
+		CU_SLOT_BUFFER_TYPE* cu_pTri,
+		CU_SLOT_BUFFER_TYPE* cu_pType,
+		CU_SLOT_BUFFER_TYPE* cu_pZcrd,
+		CU_SLOT_BUFFER_TYPE* cu_pZnrm,
+		bool bShellMesh,
+		int shell_z_offset)
+	{
+		__shared__ unsigned long long sCand[CU_REPAIR_MAX_CAND];//(triangle << 32) | key
+		__shared__ unsigned long long sTop[CU_REPAIR_MAX_KEEP];
+		__shared__ unsigned long long sThresh;
+		__shared__ int sKey[CU_REPAIR_MAX_KEEP];
+		__shared__ int sTri[CU_REPAIR_MAX_KEEP];
+		__shared__ int sNCand;
+		const unsigned FULL = 0xffffffffu;
+		const int lane = threadIdx.x & 31;
+		const int warp = threadIdx.x >> 5;
+		if (yprID >= nYPR) return;//block-uniform
+		if (keepN > CU_REPAIR_MAX_KEEP) keepN = CU_REPAIR_MAX_KEEP;
+		const int nList = cu_ovfCount[0];
+		const int nDrop = cu_ovfCount[1];
+		const int nLog = min(nDrop, CU_DROPLOG_CAPACITY);
+		const bool logComplete = (bForceRescan == 0) && (nDrop <= CU_DROPLOG_CAPACITY);
+		const int* logSlot = cu_dropLog;
+		const int* logTri = cu_dropLog + CU_DROPLOG_CAPACITY;
+		const int* logKey = cu_dropLog + 2 * CU_DROPLOG_CAPACITY;
+
+		float m4x3[CU_MATRIX_SIZE_12];
+		#pragma unroll
+		for (int i = 0; i < CU_MATRIX_SIZE_12; i++) { m4x3[i] = cu_m4x3[yprID * CU_MATRIX_SIZE_12 + i]; }
+
+		for (int li = blockIdx.x; li < nList; li += gridDim.x)
+		{
+			const int slotID = cu_repairList[li];
+			const CU_ULInt row0 = (CU_ULInt)slotID * CU_SLOT_CAPACITY_16;
+			const int n0 = min((int)cu_nPixel[slotID], CU_SLOT_CAPACITY_16);
+			bool useLog = logComplete;//block-uniform
+			if (useLog)
+			{
+				//(1) the keepN smallest stored priorities (stored keys are unique) and the filter threshold T
+				for (int r = threadIdx.x; r < n0; r += blockDim.x)
+					sCand[r] = ((unsigned long long)(unsigned)cu_pTri[row0 + r] << 32) | (unsigned)cu_pKey[row0 + r];
+				__syncthreads();
+				if (warp == 0)
+				{
+					unsigned long long last = 0ull;
+					int k = 0;
+					for (; k < keepN && k < n0; k++)
+					{
+						unsigned long long best = ~0ull;
+						for (int i = lane; i < n0; i += 32)
+						{
+							const unsigned long long v = sCand[i];
+							if ((k == 0 || v > last) && v < best) best = v;
+						}
+						for (int off = 16; off > 0; off >>= 1)
+						{
+							const unsigned long long o = __shfl_xor_sync(FULL, best, off);
+							if (o < best) best = o;
+						}
+						last = best;
+						if (lane == 0) sTop[k] = best;
+					}
+					if (lane == 0) { sNCand = k; sThresh = (k == keepN) ? last : ~0ull; }
+				}
+				__syncthreads();
+				for (int i = threadIdx.x; i < sNCand; i += blockDim.x) sCand[i] = sTop[i];
+				const unsigned long long T = sThresh;
+				__syncthreads();
+				//(2) this slot's logged drops below T (int4 scan of the slot array, scalar tail)
+				const int nLog4 = nLog >> 2;
+				const int4* logSlot4 = reinterpret_cast<const int4*>(logSlot);
+				for (int j = threadIdx.x; j < nLog4; j += blockDim.x)
+				{
+					const int4 s4 = logSlot4[j];
+					const int sv[4] = { s4.x, s4.y, s4.z, s4.w };
+					#pragma unroll
+					for (int q = 0; q < 4; q++)
+					{
+						if (sv[q] != slotID) continue;
+						const int i = 4 * j + q;
+						const unsigned long long p = ((unsigned long long)(unsigned)logTri[i] << 32) | (unsigned)logKey[i];
+						if (p >= T) continue;
+						const int c = atomicAdd(&sNCand, 1);
+						if (c < CU_REPAIR_MAX_CAND) sCand[c] = p;
+					}
+				}
+				for (int i = 4 * nLog4 + threadIdx.x; i < nLog; i += blockDim.x)
+				{
+					if (logSlot[i] != slotID) continue;
+					const unsigned long long p = ((unsigned long long)(unsigned)logTri[i] << 32) | (unsigned)logKey[i];
+					if (p >= T) continue;
+					const int c = atomicAdd(&sNCand, 1);
+					if (c < CU_REPAIR_MAX_CAND) sCand[c] = p;
+				}
+				__syncthreads();
+				useLog = (sNCand <= CU_REPAIR_MAX_CAND);
+			}
+			if (warp == 0)
+			{
+				int n = 0;
+				if (useLog)
+				{
+					//(3) selection in ascending (triangle, key): each pick is the smallest candidate above the last one
+					//(candidates are distinct); a key met again (dropped by several triangles) keeps its first, lowest ID
+					const int nC = sNCand;
+					unsigned long long last = 0ull;
+					bool started = false;
+					while (n < keepN)
+					{
+						unsigned long long best = ~0ull;
+						for (int i = lane; i < nC; i += 32)
+						{
+							const unsigned long long v = sCand[i];
+							if ((!started || v > last) && v < best) best = v;
+						}
+						for (int off = 16; off > 0; off >>= 1)
+						{
+							const unsigned long long o = __shfl_xor_sync(FULL, best, off);
+							if (o < best) best = o;
+						}
+						if (best == ~0ull) break;//warp-uniform
+						last = best;
+						started = true;
+						const int key = (int)(unsigned)(best & 0xffffffffull);
+						const bool dup = (lane < n && sKey[lane] == key) || (lane + 32 < n && sKey[lane + 32] == key);
+						if (__any_sync(FULL, dup)) continue;
+						if (lane == 0) { sKey[n] = key; sTri[n] = (int)(best >> 32); }
+						__syncwarp();
+						n++;
+					}
+				}
+				else
+				{
+					n = cu_repairSlotByRescan(slotID, nVoxelX, nTri, keepN, m4x3, cu_tri0, cu_vtx0, cu_vtxNrm0, cu_triHitCount,
+						bShellMesh, shell_z_offset, sKey, sTri);
+				}
+				__syncwarp();
+				for (int i = lane; i < n; i += 32)//(z, nZ) decoded from the key = the values the insert stored
+				{
+					const int key = sKey[i];
+					const int nZc = (key & 0xFFF) - 2048;
+					cu_pKey[row0 + i]  = key;
+					cu_pTri[row0 + i]  = sTri[i];
+					cu_pType[row0 + i] = cu_typeFromNz_CPUThreshold(nZc);
+					cu_pZcrd[row0 + i] = (key >> 12) - 8;
+					cu_pZnrm[row0 + i] = nZc;
+				}
+				if (lane == 0) cu_nPixel[slotID] = n;
+			}
+			__syncthreads();//shared arrays are reused by the next listed slot
 		}
 	}
 
@@ -613,12 +903,21 @@ __device__ __inline__ CU_SLOT_BUFFER_TYPE cu_typeFromNz_CPUThreshold(int nZ)
 		CU_SLOT_BUFFER_TYPE* cu_pTri,
 		CU_SLOT_BUFFER_TYPE* cu_pType,
 		CU_SLOT_BUFFER_TYPE* cu_pZcrd,
-		CU_SLOT_BUFFER_TYPE* cu_pZnrm)
+		CU_SLOT_BUFFER_TYPE* cu_pZnrm,
+		int repairFrom,
+		int* cu_repairCount,
+		int* cu_repairList)
 	{
 		const int slotID = blockIdx.x * blockDim.x + threadIdx.x;
 		if (slotID >= nSlot || keepN >= CU_SLOT_CAPACITY_16) return;
 		int count = cu_nPixel[slotID];
 		if (count <= keepN) return;
+		// ★ NEW (this work): slots that may have dropped pixels go to cu_repairOverflowSlots instead (list order is irrelevant).
+		if (cu_repairList != nullptr && count >= repairFrom)
+		{
+			cu_repairList[atomicAdd(cu_repairCount, 1)] = slotID;
+			return;
+		}
 		if (count > CU_SLOT_CAPACITY_16) count = CU_SLOT_CAPACITY_16;
 		const CU_ULInt row0 = (CU_ULInt)slotID * CU_SLOT_CAPACITY_16;
 

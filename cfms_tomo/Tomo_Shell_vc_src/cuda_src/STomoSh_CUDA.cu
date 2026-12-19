@@ -177,12 +177,30 @@ static void tomoDebugPrintCudaPairOutput(SlotDataIterator sdIt, SlotData& hostSl
 		callNo, voSum, vssSum, nonzeroVo, nonzeroVss);
 	callNo++;
 }
+// ★ NEW (this work): cu_ovfBuf per stream: 4 ints (2 counters + pad), the repair list (at most every slot, padded to
+//   a multiple of 4), the drop log (3 x CU_DROPLOG_CAPACITY). Every part starts 16-byte aligned (the log is read as int4).
+static size_t cu_ovfListPadInts(size_t nSlot) { return (nSlot + 3) & ~(size_t)3; }
+static size_t cu_ovfStrideInts(size_t nSlot) { return 4 + cu_ovfListPadInts(nSlot) + 3 * (size_t)CU_DROPLOG_CAPACITY; }
+
 __host__ STomoSh_CUDA::STomoSh_CUDA() : STomoSh_Base()
 {
+	// ★ NEW (this work): STomoSh_Base() runs Base::Init(), not this class's Init(), so the members below were left
+	//   uninitialised and the first clearCudaMem() could cudaFree() stack garbage. Start from a clean state.
+	memset(iData, 0x00, siData);
+	memset(cu_fpData, 0x00, cu_sfpData);
+	nStream = 1;
+	bWriteBackPxlsForRendering = true;
+	cu_sum_buffer = sum_buffer = nullptr;
+	cu_parentHit = nullptr;
+	cu_ovfBuf = nullptr;
+	cu_parentFallbackTri = nullptr;
+	cu_Tri0 = nullptr;
+	cu_Vtx0 = cu_VtxNrm0 = nullptr;
 }
 
 __host__ STomoSh_CUDA::~STomoSh_CUDA()
 {
+	clearCudaMem();//★ NEW (this work): device and pinned buffers were never released (about 1 GB per DLL call)
 	Reset();
 }
 
@@ -220,6 +238,7 @@ __host__ void	STomoSh_CUDA::Init(void)
 	nStream = 1;
 	bWriteBackPxlsForRendering = true;
 	cu_parentHit = nullptr;
+	cu_ovfBuf = nullptr;
 	cu_parentFallbackTri = nullptr;
 	cudaFree((void*)cu_Tri0); cu_Tri0 = nullptr;
 	cudaFree((void*)cu_Vtx0); cu_Vtx0 = nullptr;
@@ -271,19 +290,24 @@ __host__ void  STomoSh_CUDA::clearCudaMem(void)
 	cpu_SlotData.Free();
 	cudaFree((void*)cu_parentHit);
 	cu_parentHit = nullptr;
+	cudaFree((void*)cu_ovfBuf);
+	cu_ovfBuf = nullptr;
 	cudaFree((void*)cu_parentFallbackTri);
 	cu_parentFallbackTri = nullptr;
 	cudaFree((void*)cu_Tri0); cu_Tri0 = nullptr;
 	cudaFree((void*)cu_Vtx0); cu_Vtx0 = nullptr;
 	cudaFree((void*)cu_VtxNrm0); cu_VtxNrm0 = nullptr;
 
-	cudaFree((void*)cu_FlatTri0);
-	cudaFree((void*)cu_m4x3);
+	cudaFree((void*)cu_FlatTri0);  cu_FlatTri0 = nullptr;
+	cudaFree((void*)cu_m4x3);  cu_m4x3 = nullptr;
 
 #ifndef _CUDA_USE_ROTATE_AND_PIXELIZE_IN_ONE_STEP
-	cudaFree(cu_FlatTri1);
+	cudaFree(cu_FlatTri1);  cu_FlatTri1 = nullptr;
 #endif
-	
+	// ★ NEW (this work): Run() allocates these two every time; they were never freed.
+	cudaFree((void*)cu_sum_buffer);  cu_sum_buffer = nullptr;
+	cudaFreeHost((void*)sum_buffer);  sum_buffer = nullptr;
+	gpu_SlotDataVec.clear();//buffers freed above; no second Free() through stale copies
 }
 
 #include "../cpu_src/STomoPixel.h"
@@ -336,8 +360,7 @@ __host__ FLOAT32* STomoSh_CUDA::ReadPxls(int wrkID, int* _nData2i, INT16** _pDat
 			}
 			if (p_type & typeBed)
 			{
-				pxls[(int)enumPixelType::eptBed].push_back(new_pxl);
-				vm_info.Vbed += p_z;
+				pxls[(int)enumPixelType::eptBed].push_back(new_pxl);//★ NEW (this work): Vbed comes from Step4 (bed cell count), not from these pixels
 			}
 
 #if 1
@@ -483,13 +506,14 @@ __host__ void	STomoSh_CUDA::Run(float *_Mo, float *_Mss, int ypr_id_to_start)
 	cudaMalloc((void**)&cu_FlatTri0,		s_nFlatTri	* nStream);	cudaCheckError();
 	cudaMalloc((void**)&cu_m4x3,				s_m4x3*nYPR	* nStream);	cudaCheckError();
 	cudaMalloc((void**)&cu_parentHit,	sizeof(int) * printer_info.nTri * nStream);	cudaCheckError();
+	cudaMalloc((void**)&cu_ovfBuf, sizeof(int) * cu_ovfStrideInts(nSlot) * nStream); cudaCheckError();//★ NEW (this work): overflow repair
 	cudaMalloc((void**)&cu_parentFallbackTri, sizeof(float) * printer_info.nTri * nParentFallbackInfoSize); cudaCheckError();
 	cudaMalloc((void**)&cu_Tri0, sizeof(int) * printer_info.nTri * 3); cudaCheckError();
 	cudaMalloc((void**)&cu_Vtx0, sizeof(float) * printer_info.nVtx * 3); cudaCheckError();
 	cudaMalloc((void**)&cu_VtxNrm0, sizeof(float) * printer_info.nVtx * 3); cudaCheckError();
 
-	cudaMalloc((void**)&cu_sum_buffer,	sizeof(int)* 2	* nStream);	cudaCheckError();//Step4_ReducedSum_Batch()�� ����� ��츦 ���� �˳��ϰ� ��´�.
-	cudaMallocHost((void**)&sum_buffer,	sizeof(int)* 2	* nStream);	cudaCheckError();
+	cudaMalloc((void**)&cu_sum_buffer,	sizeof(int)* 3	* nStream);	cudaCheckError();//★ NEW (this work): 3 = Vo, Vss, bed cells. Step4_ReducedSum_Batch()�� ����� ��츦 ���� �˳��ϰ� ��´�.
+	cudaMallocHost((void**)&sum_buffer,	sizeof(int)* 3	* nStream);	cudaCheckError();
 	
 #ifdef _CUDA_USE_SERIALIZED_VO_VSS_MEMORY
 if(nYPR>1) __Malloc_Serialized_Vo_Vss_memory();
@@ -522,7 +546,7 @@ if(nYPR>1) __Malloc_Serialized_Vo_Vss_memory();
 #ifdef _CUDA_USE_REDUCED_SUM_BATCH
 				cudaEventRecord( sdIt->event, sdIt->stream);	
 #else		
-				Step4_SlotSum( sdIt, cu_sum_buffer + 2 * s, sum_buffer + 2 * s, 	_Mo + yprID + s, _Mss + yprID + s);
+				Step4_SlotSum( sdIt, cu_sum_buffer + 3 * s, sum_buffer + 3 * s, 	_Mo + yprID + s, _Mss + yprID + s);
 #endif
 			}
 		}
@@ -579,6 +603,16 @@ __host__ void STomoSh_CUDA::Step1_RotateAndPixelize( SlotDataIterator sdIt, int 
 		}
 		if (useWarpPerTri)
 		{
+			// ★ NEW (this work): the rasterizer logs dropped pixels, truncation lists the slots that may have dropped
+			//   some, and cu_repairOverflowSlots rebuilds those in a fixed order, so the kept pixels no longer depend on
+			//   thread scheduling. TOMO_CUDA_REPAIR_ALL=1 sends every slot that truncation would cut to the repair, and
+			//   TOMO_CUDA_REPAIR_RESCAN=1 makes the repair use its fallback (all triangles) instead of the log: both are
+			//   checks and must give the default result. TOMO_DEBUG_DROPLOG=1 prints the per-direction counts.
+			const bool bRepair = (CU_SLOT_TRUNCATE_TO < CU_SLOT_CAPACITY_16);
+			int* ovfCount = cu_ovfBuf + (size_t)streamID * cu_ovfStrideInts(nSlot);
+			int* repairList = ovfCount + 4;
+			int* dropLog = ovfCount + 4 + cu_ovfListPadInts(nSlot);
+			if (bRepair) { cudaMemsetAsync(ovfCount, 0, 2 * sizeof(int), sdIt->stream); cudaCheckError(); }
 			const dim3 dgWarp((printer_info.nTri + wptWarpsPerBlock - 1) / wptWarpsPerBlock);
 			const dim3 dbWarp(wptWarpsPerBlock * 32);
 			cu_rotVoxelOriginal_WarpPerTri << < dgWarp, dbWarp, 0, sdIt->stream >> > (
@@ -593,7 +627,42 @@ __host__ void STomoSh_CUDA::Step1_RotateAndPixelize( SlotDataIterator sdIt, int 
 				sdIt->cu_sdZcrd,
 				sdIt->cu_sdZnrm,
 				printer_info.bShellMesh,
-				shell_z_offset); cudaCheckError();
+				shell_z_offset,
+				bRepair ? ovfCount + 1 : nullptr,
+				bRepair ? dropLog : nullptr); cudaCheckError();
+			if (bRepair)
+			{
+				int repairFrom = CU_SLOT_CAPACITY_16;
+				const char* envRepairAll = std::getenv("TOMO_CUDA_REPAIR_ALL");
+				if (envRepairAll != nullptr && atoi(envRepairAll) != 0) repairFrom = CU_SLOT_TRUNCATE_TO + 1;
+				int bForceRescan = 0;
+				const char* envRescan = std::getenv("TOMO_CUDA_REPAIR_RESCAN");
+				if (envRescan != nullptr && atoi(envRescan) != 0) bForceRescan = 1;
+				Step1_TruncateSlots(sdIt, repairFrom, ovfCount, repairList);
+				cu_repairOverflowSlots << < CU_REPAIR_BLOCKS, CU_REPAIR_THREADS, 0, sdIt->stream >> > (
+					nVoxelX, nYPR, printer_info.nTri, yprID_to_start, CU_SLOT_TRUNCATE_TO, bForceRescan,
+					ovfCount, repairList, dropLog,
+					cu_m4x3 + 0 * CU_MATRIX_SIZE_12,
+					cu_Tri0, cu_Vtx0, cu_VtxNrm0,
+					streamParentHit,
+					sdIt->cu_sNPxl,
+					sdIt->cu_sdKey,
+					sdIt->cu_sdTri,
+					sdIt->cu_sdType,
+					sdIt->cu_sdZcrd,
+					sdIt->cu_sdZnrm,
+					printer_info.bShellMesh,
+					shell_z_offset); cudaCheckError();
+				const char* envDropDbg = std::getenv("TOMO_DEBUG_DROPLOG");
+				if (envDropDbg != nullptr && atoi(envDropDbg) != 0)
+				{
+					int h[2] = { 0, 0 };
+					cudaMemcpyAsync(h, ovfCount, 2 * sizeof(int), cudaMemcpyDeviceToHost, sdIt->stream); cudaCheckError();
+					cudaStreamSynchronize(sdIt->stream); cudaCheckError();
+					std::printf("[droplog] call=%d listed=%d dropped=%d capacity=%d\n", tomoThisTriHitCall, h[0], h[1], CU_DROPLOG_CAPACITY);
+				}
+			}
+			else Step1_TruncateSlots(sdIt);
 		}
 		else
 		{
@@ -612,8 +681,8 @@ __host__ void STomoSh_CUDA::Step1_RotateAndPixelize( SlotDataIterator sdIt, int 
 			sdIt->cu_sdZnrm,
 			printer_info.bShellMesh,
 			shell_z_offset); cudaCheckError();
-		}
 		Step1_TruncateSlots(sdIt);
+		}
 		char* tomoTriHitCallEnv = nullptr;
 		char* tomoTriHitDirEnv = nullptr;
 		size_t tomoTriHitEnvLen = 0;
@@ -689,7 +758,7 @@ __host__ void STomoSh_CUDA::Step1_RotateAndPixelize( SlotDataIterator sdIt, int 
 	Step1_TruncateSlots(sdIt);
 }
 
-__host__ void STomoSh_CUDA::Step1_TruncateSlots(SlotDataIterator sdIt)
+__host__ void STomoSh_CUDA::Step1_TruncateSlots(SlotDataIterator sdIt, int repairFrom, int* cu_repairCount, int* cu_repairList)
 {
 	//deterministically keep the CU_SLOT_TRUNCATE_TO largest (z,nZ) keys per slot (CPU-capacity regime)
 	if (CU_SLOT_TRUNCATE_TO >= CU_SLOT_CAPACITY_16) return;
@@ -702,7 +771,8 @@ __host__ void STomoSh_CUDA::Step1_TruncateSlots(SlotDataIterator sdIt)
 					sdIt->cu_sdTri,
 					sdIt->cu_sdType,
 					sdIt->cu_sdZcrd,
-					sdIt->cu_sdZnrm); cudaCheckError();
+					sdIt->cu_sdZnrm,
+					repairFrom, cu_repairCount, cu_repairList); cudaCheckError();
 }
 __host__ void  STomoSh_CUDA::Step2_Pairing(SlotDataIterator sdIt)
 {
@@ -740,19 +810,22 @@ __host__ void  STomoSh_CUDA::Step2_Pairing(SlotDataIterator sdIt)
 				sdIt->cu_sVss,
 				sdIt->cu_sdType, 
 				sdIt->cu_sdZcrd,
-				sdIt->cu_sdZnrm);cudaCheckError();
+				sdIt->cu_sdZnrm,
+				sdIt->cu_sBedSrc);cudaCheckError();//★ NEW (this work): bed contact flags for Step3
 }
 
 
 __host__ void	STomoSh_CUDA::Step4_SlotSum(SlotDataIterator sdIt, int *_cu_reduced_sum_buffer, int *_reduced_sum_buffer, float *_Mo , float *_Mss)
 {
 	cudaMemsetAsync(_cu_reduced_sum_buffer, 0, sizeof(int) * 2 * 1, sdIt->stream);
+	cudaMemcpyAsync(_cu_reduced_sum_buffer + 2, sdIt->cu_nBed, sizeof(int), cudaMemcpyDeviceToDevice, sdIt->stream); cudaCheckError();//★ NEW (this work): bed cell count
 	reducedSum_Streamed(nSlot, (int*)sdIt->cu_sVo, sdIt->stream, _cu_reduced_sum_buffer);
 	reducedSum_Streamed(nSlot, (int*)sdIt->cu_sVss, sdIt->stream, _cu_reduced_sum_buffer + 1);
-	cudaMemcpy(_reduced_sum_buffer, _cu_reduced_sum_buffer, sizeof(int) * 2, cudaMemcpyDeviceToHost); cudaCheckError();
+	cudaMemcpy(_reduced_sum_buffer, _cu_reduced_sum_buffer, sizeof(int) * 3, cudaMemcpyDeviceToHost); cudaCheckError();
 
 	vm_info.Vo = *(_reduced_sum_buffer + 0);
 	vm_info.Vss = *(_reduced_sum_buffer + 1);
+	vm_info.Vbed = FLOAT32(*(_reduced_sum_buffer + 2)) * printer_info.BedThickness;//★ NEW (this work): same expression as the CPU Calculate()
 	vm_info.VolToMass(printer_info);
 	if(_Mo !=nullptr) *(_Mo) = vm_info.Mo;
 	if(_Mss != nullptr) *(_Mss) = vm_info.Mss;
@@ -792,23 +865,25 @@ cudaMemcpy( reduced_sum_buffer,  cu_reduced_sum_buffer, sizeof(int) * 2 * nStrea
 #ifdef _CUDA_USE_REDUCED_SUM_BATCH
 				cudaStreamWaitEvent(sdIt->Vo_stream, sdIt->event);
 				cudaStreamWaitEvent(sdIt->Vss_stream, sdIt->event);
-				cudaMemsetAsync(cu_sum_buffer + 2 * s, 0, sizeof(int), sdIt->Vo_stream); cudaCheckError();
-				cudaMemsetAsync(cu_sum_buffer + 2 * s + 1, 0, sizeof(int), sdIt->Vss_stream); cudaCheckError();
-				reducedSum_Streamed(nSlot, (int*) sdIt->cu_sVo , sdIt->Vo_stream, cu_sum_buffer + 2 * s);
-				reducedSum_Streamed(nSlot, (int*) sdIt->cu_sVss, sdIt->Vss_stream, cu_sum_buffer + 2 * s + 1);
+				cudaMemsetAsync(cu_sum_buffer + 3 * s, 0, sizeof(int), sdIt->Vo_stream); cudaCheckError();
+				cudaMemsetAsync(cu_sum_buffer + 3 * s + 1, 0, sizeof(int), sdIt->Vss_stream); cudaCheckError();
+				cudaMemcpyAsync(cu_sum_buffer + 3 * s + 2, sdIt->cu_nBed, sizeof(int), cudaMemcpyDeviceToDevice, sdIt->Vss_stream); cudaCheckError();//★ NEW (this work): bed cell count (Vss_stream is synchronized below)
+				reducedSum_Streamed(nSlot, (int*) sdIt->cu_sVo , sdIt->Vo_stream, cu_sum_buffer + 3 * s);
+				reducedSum_Streamed(nSlot, (int*) sdIt->cu_sVss, sdIt->Vss_stream, cu_sum_buffer + 3 * s + 1);
 #endif
 			}
 		}
 #ifdef _CUDA_USE_REDUCED_SUM_BATCH
 #endif
-		cudaMemcpy( sum_buffer,  cu_sum_buffer, sizeof(int) * 2 * nStream, cudaMemcpyDeviceToHost); cudaCheckError();
+		cudaMemcpy( sum_buffer,  cu_sum_buffer, sizeof(int) * 3 * nStream, cudaMemcpyDeviceToHost); cudaCheckError();//★ NEW (this work): 3 ints per stream (Vo, Vss, bed cells)
 
 		for(int s = 0 ; s < nStream ; s++)
 		{
 			if(yprID + s < nYPR)
 			{
-				vm_info.Vo  = sum_buffer[2 * s];
-				vm_info.Vss = sum_buffer[2 * s + 1];
+				vm_info.Vo  = sum_buffer[3 * s];
+				vm_info.Vss = sum_buffer[3 * s + 1];
+				vm_info.Vbed = FLOAT32(sum_buffer[3 * s + 2]) * printer_info.BedThickness;//★ NEW (this work): same expression as the CPU Calculate()
 				vm_info.VolToMass(printer_info);
 				*(_Mo  + yprID + s) = vm_info.Mo;
 				*(_Mss + yprID + s) = vm_info.Mss;
@@ -840,23 +915,28 @@ cudaMemcpy( reduced_sum_buffer,  cu_reduced_sum_buffer, sizeof(int) * 2 * nStrea
 
 __host__ void  STomoSh_CUDA::Step3_GenerateBed(SlotDataIterator sdIt)
 {
-
+	// ★ NEW (this work): one bed rule for CPU and CUDA (cu_genBed, STomoSh_INT3::GenerateBed). The kernel counts bed
+	//   cells into sdIt->cu_nBed (zeroed by SetZero; stays 0 when skipped) and appends bed pixels only when the slots are
+	//   written back for rendering. Step4 turns the count into Vbed; the bed is no longer added to Vss.
 	const char* skip_bed = std::getenv("TOMO_CUDA_SKIP_BED");
 	if(skip_bed != nullptr && atoi(skip_bed) != 0) return;
 	if(printer_info.BedType == enumBedType::ebtNone) return;
+	const int R = printer_info.BedWindowR();
+	if(R < 0) return;
 
-	int threads = 256;
-	int blocks = min( (int)(nSlot + threads - 1) / threads, 2048);
+	int threads = 256;//multiple of 32 (warp ballot in the kernel)
+	int blocks = min( (int)(nSlot + threads - 1) / threads, 2048);//the kernel loops over the remaining slots
 	const dim3 dgStep3(	blocks);
 	const dim3 dbStep3(threads);
 
 	cu_genBed<< < dgStep3, dbStep3, 0, sdIt->stream >> > (
 							nVoxelX, nSlot, //constants
-							printer_info.BedType, printer_info.BedOuterBound, printer_info.BedInnerBound, printer_info.BedThickness,//bed parameter
-							sdIt->cu_sNPxl,			//slot data
+							(int)printer_info.BedType, R, printer_info.BedOuterD2(), printer_info.BedInnerD2(),//bed rule
+							sdIt->cu_sBedSrc,		//contact flags from step2
+							sdIt->cu_sNPxl,			//slot data (rendering only)
 							sdIt->cu_sdType,
 							sdIt->cu_sdZcrd,
 							sdIt->cu_sdZnrm,
-							sdIt->cu_sVo,
-							sdIt->cu_sVss); cudaCheckError();
+							sdIt->cu_nBed,
+							bWriteBackPxlsForRendering); cudaCheckError();
 }

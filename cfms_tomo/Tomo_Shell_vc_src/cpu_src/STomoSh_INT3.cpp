@@ -269,6 +269,7 @@ void	STomoSh_INT3::Init(void)
 {
   STomoSh_Base::Init();
   voxel_info.Init();
+  nBedCell = 0;//★ NEW (this work)
 }
 
 VOXEL_ID_TYPE STomoSh_INT3::slotIDFromPtr(const size_t S_W, SLOT_BUFFER_TYPE* curr_Pxl_slot) const
@@ -1238,11 +1239,11 @@ void  STomoSh_INT3::Calculate(void)
       vm_info.Vnv += sumType(S_W, slot_len, curr_Pxl_slot, typeNVB) \
                     - sumType(S_W, slot_len, curr_Pxl_slot,typeNVA);
       vm_info.Vtc += sumType(S_W, slot_len, curr_Pxl_slot, typeTC);//p-orbital test
-
-      //consider bed structure
-      vm_info.Vbed += sumType(S_W, slot_len, curr_Pxl_slot, typeBed) * printer_info.BedThickness;
-      //vm_info.Vss +=  vm_info.Vbed;
   }
+  // ★ NEW (this work): Vbed = (number of bed cells) x BedThickness, the same expression as the CUDA path
+  //   (STomoSh_CUDA::Step4_*). Was a per-slot sum of bed-pixel z (= 1) x BedThickness over the bed pixels SetBit()
+  //   managed to store, so a full slot lost its bed cell.
+  vm_info.Vbed = FLOAT32(nBedCell) * printer_info.BedThickness;
 
   #if 0
   double v_scale_factor = 1. / pow(double(iVOXELFACTOR), 3.);
@@ -1326,121 +1327,108 @@ TPVector   STomoSh_INT3::GetSSPixels(bool _bUseExplicitSS)
 // 
 //----------------------------------------------------------------------------------------------
 
-inline float dist2D(int x0 , int y0 , int x1 , int y1)
+// ★ NEW (this work): one bed (raft/brim/skirt) rule for the CPU and CUDA paths (cu_genBed in step3_generateBed.cu).
+//   (1) contact cell: after pairing and before any bed pixel is added, the cell has a top/bottom surface row at the
+//       plate (z <= 0 and nZ != 0, the same split as Al/Be; type bits are not used, so a row the noise filter cleared
+//       or an unpaired 1-row slot still counts), or an explicit support pair is still open at its bottom (support
+//       reaching the plate). All rows are checked. Rows with nZ == 0 do not count: they are vertical-wall pixels whose
+//       rasterization differs between the CPU and CUDA paths (and the bare SSA/NVA bottom rows). The open pair is read
+//       from the pairing marks, not from the bottom SSA row, which is appended only when the slot has room.
+//   (2) d2 = min dx^2+dy^2 over contact cells with |dx|,|dy| <= R = floor(outer) (symmetric window).
+//       raft: d2 <= O2.  brim: 0 < d2 <= O2.  skirt: I2 < d2 <= O2.  (O2 = floor(outer^2), I2 = floor(inner^2))
+//   (3) Vbed = (number of bed cells) x BedThickness (Calculate()). Bed pixels are still written (z = 1) for rendering.
+//   Before: only the last row of each slot was looked at and it had to be exactly at z == 0; raft/brim/skirt had extra
+//   exclusions under the object; the window was [X-R, X+R) (missed +R); and bed pixels appended during the scan were
+//   seen by later cells, so the result depended on the scan order.
+static inline bool bedCellByRule(enumBedType bedtype, int d2, int O2, int I2)
 {
-  return sqrt( ((float(x0) - x1)*(float(x0) - x1) + (float(y0) - y1)*(float(y0) - y1)));
+  if (d2 > O2) return false;
+  if (bedtype == enumBedType::ebtRaft)  return true;
+  if (bedtype == enumBedType::ebtBrim)  return d2 > 0;
+  if (bedtype == enumBedType::ebtSkirt) return d2 > I2;
+  return false;
 }
 
-bool  STomoSh_INT3::IsBedCandidate(int  X , int  Y)//(X,Y)�� ���� �ִ� �Ÿ���  ak, be, SSA ���� �ִ��� Ȯ���Ѵ�. ����: type=0�� ����� ���� ����.
+static inline bool bedContactSlot(const SLOT_BUFFER_TYPE* slot, int S_W)
 {
-  int X_D = voxel_info.x_dim;
-  int Y_D = voxel_info.y_dim;
-  int S_W = voxel_info.nSlotCapacityWidth;
-  int S_H = voxel_info.nSlotCapacityHeight;
-  SLOT_BUFFER_TYPE* slot_buf = voxel_info.SlotBuf_108f;
-
-  int radius = printer_info.BedOuterBound;
-
-  float min_dist = 1e5;
-
-  //find min distance to nearest pxl
-  for (int slotX = max( X - radius, 0); slotX < min( X + radius, X_D); slotX++)
+  const int n = slot[0];
+  bool meshAtPlate = false, ssOpen = false;
+  for (int p = 0; p < n; p++)
   {
-    for (int slotY = max( Y - radius, 0) ; slotY < min( Y+ radius, Y_D); slotY++)
-    {
-      SLOT_BUFFER_TYPE* curr_Pxl_slot = voxel_info.SlotBuf_108f + (slotX * Y_D + slotY) * S_W * S_H;//current slot
-      SLOT_BUFFER_TYPE slot_len = *(curr_Pxl_slot + 0);
-      if(slot_len > 0)
-      {
-        int p = slot_len-1;// last pxl, on bottom plate. 
-        SLOT_BUFFER_TYPE p_z    = *(curr_Pxl_slot + (p + 1) * S_W + 1);
-        SLOT_BUFFER_TYPE p_type = *(curr_Pxl_slot + (p + 1) * S_W + 0);
-        float dist = dist2D( X, Y, slotX, slotY);
-        if(p_z == 0 && 
-          ((p_type & typeAl) || (p_type & typeBe) || (p_type & typeSSA) || (p_type & typeSS) ) )
-        {
-          min_dist = min( min_dist, dist);  
-        }
-      }
-    }
+    const SLOT_BUFFER_TYPE t = slot[(p + 1) * S_W + 0];
+    const SLOT_BUFFER_TYPE z = slot[(p + 1) * S_W + 1];
+    const SLOT_BUFFER_TYPE nZ = slot[(p + 1) * S_W + 2];
+    if (z <= 0 && nZ != 0) meshAtPlate = true;
+    if (t & typeSSB) ssOpen = true;//createShadowBriefly(): a beta row opens an explicit pair
+    else if ((t & typeAl) && (t & typeSSA)) ssOpen = false;//an alpha row closes it (the bare bottom SSA row does not)
   }
-
-  if(min_dist > printer_info.BedOuterBound) return false;
-
-  if(     printer_info.BedType == enumBedType::ebtBrim ||
-          printer_info.BedType == enumBedType::ebtRaft)   return true;  
-  else if(printer_info.BedType == enumBedType::ebtSkirt && 
-    min_dist > printer_info.BedInnerBound) return true;
-
-  return false;
+  return meshAtPlate || ssOpen;
 }
 
 void  STomoSh_INT3::GenerateBed(void)
 {
-  if(printer_info.BedType == enumBedType::ebtNone) return;
+  nBedCell = 0;
+  if (printer_info.BedType == enumBedType::ebtNone) return;
+  const int R = printer_info.BedWindowR();
+  if (R < 0 || voxel_info.dirtySlots.empty()) return;
+  const int O2 = printer_info.BedOuterD2();
+  const int I2 = printer_info.BedInnerD2();
 
-  int X_D = voxel_info.x_dim;
-  int Y_D = voxel_info.y_dim;
-  int S_W = voxel_info.nSlotCapacityWidth;
-  int S_H = voxel_info.nSlotCapacityHeight;
-  SLOT_BUFFER_TYPE* slot_buf = voxel_info.SlotBuf_108f;
+  const int X_D = voxel_info.x_dim;
+  const int Y_D = voxel_info.y_dim;
+  const int S_W = voxel_info.nSlotCapacityWidth;
+  const int S_H = voxel_info.nSlotCapacityHeight;
 
-  int ss_start_z=-1, ss_end_z=-1;
-  FLOAT32 pxl[3] = {}, nrm[3] = {};
-
-  //The bed only appears within BedOuterBound of the object footprint, so far-away empty
-  //slots (the vast majority) can never be candidates and IsBedCandidate would reject them.
-  //Restrict the scan to the occupied-slot bounding box grown by the outer bound. This is a
-  //strict superset of every candidate slot -> bit-identical to the full-grid scan, but for a
-  //small mesh it turns O(X_D*Y_D * radius^2) into O(footprint * radius^2).
-  if (voxel_info.dirtySlots.empty()) return;//no object voxels -> no bed
+  //(1) contact cells, all found before any bed pixel is added
+  bedContact.clear();
   int minX = X_D, minY = Y_D, maxX = -1, maxY = -1;
   for (size_t i = 0; i < voxel_info.dirtySlots.size(); i++)
   {
-    int sx = int(voxel_info.dirtySlots[i] / Y_D);
-    int sy = int(voxel_info.dirtySlots[i] % Y_D);
+    const int sx = int(voxel_info.dirtySlots[i] / Y_D);
+    const int sy = int(voxel_info.dirtySlots[i] % Y_D);
+    const SLOT_BUFFER_TYPE* slot = voxel_info.SlotBuf_108f + (size_t(sx) * Y_D + sy) * S_W * S_H;
+    if (!bedContactSlot(slot, S_W)) continue;
+    bedContact.push_back(sx); bedContact.push_back(sy);
     if (sx < minX) minX = sx;  if (sx > maxX) maxX = sx;
     if (sy < minY) minY = sy;  if (sy > maxY) maxY = sy;
   }
-  const int bedMargin = int(printer_info.BedOuterBound) + 1;//ceil(BedOuterBound)+safety
-  const int bx0 = max(minX - bedMargin, 0),  bx1 = min(maxX + bedMargin + 1, X_D);
-  const int by0 = max(minY - bedMargin, 0),  by1 = min(maxY + bedMargin + 1, Y_D);
-  for (int slotX = bx0; slotX < bx1; slotX++)
+  if (bedContact.empty()) return;
+
+  //(2) nearest contact cell (squared distance) for every cell of the contact bounding box grown by R
+  const int bx0 = (minX - R > 0) ? minX - R : 0,  bx1 = (maxX + R < X_D - 1) ? maxX + R : X_D - 1;
+  const int by0 = (minY - R > 0) ? minY - R : 0,  by1 = (maxY + R < Y_D - 1) ? maxY + R : Y_D - 1;
+  const int W = bx1 - bx0 + 1, H = by1 - by0 + 1;
+  const int kNoContact = 0x7fffffff;
+  bedBest.assign(size_t(W) * H, kNoContact);
+  for (size_t c = 0; c < bedContact.size(); c += 2)
   {
-    for (int slotY = by0; slotY < by1; slotY++)
+    const int cx = bedContact[c], cy = bedContact[c + 1];
+    for (int dx = -R; dx <= R; dx++)
     {
-
-      //�ٴڸ��� al, be, SSA �ȼ� ���� dilation. nPxl = 0�� ���� ���ؼ���.
-      SLOT_BUFFER_TYPE* curr_Pxl_slot = voxel_info.SlotBuf_108f + (slotX * Y_D + slotY) * S_W * S_H;//current slot
-      SLOT_BUFFER_TYPE  slot_len = *(curr_Pxl_slot + 0);
-
-      bool bPossibleBedPosition = false;
-      if( slot_len ==0) { bPossibleBedPosition = true; }//�ƹ��͵� ���� ���� ���ؼ� �켱 ����.
-      else
+      const int x = cx + dx;
+      if (x < bx0 || x > bx1) continue;
+      for (int dy = -R; dy <= R; dy++)
       {
-        int p = slot_len-1;// pxl on bottom. 
-        SLOT_BUFFER_TYPE p_z    = *(curr_Pxl_slot + (p + 1) * S_W + 1);
-        SLOT_BUFFER_TYPE p_type = *(curr_Pxl_slot + (p + 1) * S_W + 0);
-        if( p_z == 0)     {
-          if(p_type == typeNVA || p_type == typeVo || p_type == typeVss) bPossibleBedPosition = true;//����: nvB�ȼ��� �������.
-
-          if((p_type & typeAl) || (p_type & typeBe) || (p_type & typeSSA) || (p_type & typeSS)) //�ٴڿ� al, be, ssa �ȼ��� �ִ� ���� ����ϸ� �ȵ�.
-          {   bPossibleBedPosition = false; }
-
-          if( printer_info.BedType == enumBedType::ebtRaft && ((p_type & typeBe) || (p_type & typeSSA )))
-          {bPossibleBedPosition = true;}//����Ʈ�� ���� beta�Ʒ� �� �� �� ����ش�.
-        }
-      }
-
-
-      if(bPossibleBedPosition && IsBedCandidate( slotX, slotY))
-      {
-        pxl[0] = slotX; pxl[1] = slotY;
-        pxl[2] = 1;//�̰� ������ V_bed=0�� ��.
-        voxel_info.SetBit( voxel_info.SlotBuf_108f, pxl, nrm, typeBed);       
+        const int y = cy + dy;
+        if (y < by0 || y > by1) continue;
+        int& best = bedBest[size_t(x - bx0) * H + (y - by0)];
+        const int d2 = dx * dx + dy * dy;
+        if (d2 < best) best = d2;
       }
     }
   }
-   
 
+  //(3) count bed cells; write their pixels (z = 1) for rendering
+  FLOAT32 pxl[3] = {}, nrm[3] = {};
+  for (int x = bx0; x <= bx1; x++)
+  {
+    for (int y = by0; y <= by1; y++)
+    {
+      if (!bedCellByRule(printer_info.BedType, bedBest[size_t(x - bx0) * H + (y - by0)], O2, I2)) continue;
+      nBedCell++;
+      pxl[0] = FLOAT32(x); pxl[1] = FLOAT32(y);
+      pxl[2] = 1;
+      voxel_info.SetBit(voxel_info.SlotBuf_108f, pxl, nrm, typeBed);
+    }
+  }
 }

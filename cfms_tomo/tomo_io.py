@@ -8,9 +8,18 @@ Cptr1i  = ct.POINTER(ct.c_short)#16bit
 Cptr1iL  = ct.POINTER(ct.c_long)#32bit. for element IDs'
 Cptr1d  = ct.POINTER(ct.c_float)#32bit
 
-def np_to_Cptr1i( X): 	return X.ctypes.data_as(Cptr1i)
-def np_to_Cptr1iL( X):	return X.ctypes.data_as(Cptr1iL)
-def np_to_Cptr1d( X):	return X.ctypes.data_as(Cptr1d)
+# ★ NEW (this work): the DLL reads every array as one flat, row-major (C-ordered) buffer of a fixed type.
+#   trimesh 4.4.0 returns vertex_normals in Fortran order and .astype keeps it; such an array used to
+#   pass silently and the DLL read scrambled, non-unit normals. Refuse a wrong layout or type instead.
+def _dll_buffer( X, dtype):
+	if X.dtype != dtype:
+		raise TypeError('DLL array must be %s, got %s' % (np.dtype(dtype), X.dtype))
+	if not X.flags['C_CONTIGUOUS']:
+		raise ValueError('DLL array must be C-contiguous (use np.ascontiguousarray); got strides %s' % (X.strides,))
+	return X
+def np_to_Cptr1i( X): 	return _dll_buffer(X, np.int16).ctypes.data_as(Cptr1i)
+def np_to_Cptr1iL( X):	return _dll_buffer(X, np.int32).ctypes.data_as(Cptr1iL)
+def np_to_Cptr1d( X):	return _dll_buffer(X, np.float32).ctypes.data_as(Cptr1d)
 
 def Cptr1i_to_np(ptr, rows):
 	if rows == 0:	return []
@@ -47,10 +56,13 @@ def EndTimer( start_time, filename):
 	end_time = time.time();    total_time = end_time - start_time
 	print(filename + '= ', datetime.timedelta(seconds=total_time), ' seconds \n' )
 
-def smallestN_indices(data1D, N, maintain_order=False):#find N optimal values in list 'a', neglecting duplicate values
-	data1D = np.round(data1D * 10. ) * 0.1
-	best_IDs = data1D.argsort()
-	worst_IDs = data1D.argsort()[::-1]
+def smallestN_indices(data1D, N, maintain_order=False):#find N optimal (smallest) and N worst (largest) values
+	# ★ NEW (this work): rank the exact values. The old code rounded to 0.1 g first and used an unstable sort,
+	#   so every direction under 0.05 g tied at 0 and an arbitrary one was returned instead of the minimum.
+	#   Stable sorts: equal values go to the lowest direction index, for both best and worst.
+	data1D = np.asarray(data1D)
+	best_IDs = np.argsort(data1D, kind='stable')
+	worst_IDs = np.argsort(-data1D, kind='stable')
 	if best_IDs.size >=N:
 		return (best_IDs[:N],worst_IDs[:N])
 	return (best_IDs, worst_IDs)

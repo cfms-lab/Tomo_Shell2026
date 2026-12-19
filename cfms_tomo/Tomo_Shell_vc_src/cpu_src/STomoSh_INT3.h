@@ -23,7 +23,10 @@ public:
   void  Pixelize();
   void  Pairing(void);
   void  GenerateBed(void);
-    bool  IsBedCandidate(int  X , int  Y);
+  // ★ NEW (this work): number of bed cells found by GenerateBed() (one rule shared with CUDA); Calculate() turns it
+  //   into Vbed. bedContact/bedBest are scratch buffers reused across directions (IsBedCandidate() was removed).
+  int  nBedCell = 0;
+  std::vector<int> bedContact, bedBest;
   void  Calculate(void);
   TPVector   GetSSPixels(bool _bUseExplicitSS);//rendering
   TPVector  slotsToPxls(enumPixelType _type);//for rendering. time consuming. 
