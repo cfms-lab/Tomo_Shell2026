@@ -8,7 +8,7 @@ template<typename T> __global__ void cu_slotPairing(
 	CU_SLOT_BUFFER_TYPE* cu_pZnrm ,
 	CU_SLOT_BUFFER_TYPE* cu_Vo ,
 	CU_SLOT_BUFFER_TYPE* cu_Vss ,
-	ShouldSwap<T> shouldSwap , int nSlot , int sin_theta_c_x1000)
+	ShouldSwap<T> shouldSwap , int nSlot , float sin_theta_c_x1000 /* ★ NEW (this work): was int */)
 {
 	const int slotID = blockIdx.x;//YPR ID 
 	const int wrkID = blockIdx.y;//YPR ID 
@@ -186,7 +186,7 @@ template<typename T> __global__ void cu_slotPairing(
 #define _TURN_ON_PAIRING_STEP_3
 
 template<typename T> __global__ void CU_SLOTPAIRING_BOUNDS cu_slotPairing_Streamed(
-	int nSlot , ShouldSwap<T> shouldSwap , int sin_theta_c_x1000 ,
+	int nSlot , ShouldSwap<T> shouldSwap , float sin_theta_c_x1000 /* ★ NEW (this work): was int */ ,
 	bool bWriteBack , bool bUseExplicitSS ,
 	CU_SLOT_BUFFER_TYPE* cu_nPixel ,
 	CU_SLOT_BUFFER_TYPE* cu_Vo ,

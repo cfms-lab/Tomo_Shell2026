@@ -109,11 +109,15 @@ void  cu_startTimer(void);
 void  cu_endTimer(const char* title);
 
 
+// ★ NEW (this work): a CUDA failure now ends the process with a non-zero exit code. The original exit(0)
+//   made a failed TomoSh_CUDA (for example a GPU the DLL has no code for: 'named symbol not found') look like a
+//   normal finish to the calling process. 3, not 1, so a caller can tell it apart from an uncaught Python exception.
+#define TOMO_CUDA_FAILURE_EXIT_CODE 3
 #define cudaCheckError() {                                          \
 	cudaError_t e=cudaGetLastError();                                  \
 	if(e!=cudaSuccess) {                                               \
 	printf("Cuda failure %s:%d: '%s'\n",__FILE__,__LINE__,cudaGetErrorString(e));           \
-	exit(0); \
+	exit(TOMO_CUDA_FAILURE_EXIT_CODE); /* ★ NEW (this work): was exit(0) */ \
 	}                                                                  \
 }
 __device__ __inline__  void cu_matrixOp(float* mat4x3, float* xyz)

@@ -706,7 +706,25 @@ __host__ void STomoSh_CUDA::Step1_TruncateSlots(SlotDataIterator sdIt)
 }
 __host__ void  STomoSh_CUDA::Step2_Pairing(SlotDataIterator sdIt)
 {
-	int sin_theta_c_x1000 = - sin(printer_info.theta_c) * 1000.;//SS critical angle condition
+	// ★ NEW (this work): the critical-angle threshold goes to the pairing kernels as float, not int.
+	//   int(-sin(60 deg)*1000) = -866 made a beta pixel with stored nZ == -866 neither SSB (nZ < -866) nor NVB
+	//   (nZ > -866) on CUDA, while the CPU path (STomoSh_INT3.cpp createShadowBriefly: float nZ/1000 vs float -sin)
+	//   makes it NVB. The implicit model then counted support under such pixels on CUDA only (CPU/CUDA Mss gap).
+	//   With the float threshold the CUDA SSB/NVB split equals the CPU one for every integer nZ (checked for
+	//   theta_c 0.1..89.9 deg in 0.1 deg steps). TOMO_CUDA_THETA_C_LEGACY=1 restores the original int threshold,
+	//   for before/after comparison.
+	float sin_theta_c_x1000 = (float)(- sin(printer_info.theta_c) * 1000.);//SS critical angle condition
+	{
+		char* envLegacy = nullptr;
+		size_t envLegacyLen = 0;
+		if (_dupenv_s(&envLegacy, &envLegacyLen, "TOMO_CUDA_THETA_C_LEGACY") == 0 && envLegacy != nullptr) {
+			if (atoi(envLegacy) != 0) {
+				int sin_theta_c_x1000_int = - sin(printer_info.theta_c) * 1000.;//original (truncated) threshold
+				sin_theta_c_x1000 = (float)sin_theta_c_x1000_int;
+			}
+			free(envLegacy);
+		}
+	}
 
 	int problem_size = nSlot;
 	int blocksize = CU_SLOTS_PER_WORK;

@@ -94,7 +94,7 @@ User-Defined Three-Dimensional Human Body Measurement Using Bone Structure and C
 | `cfms_bodym/robust.py` | `BodyMeasureRobust`: 분할 실패 격리, 둘레선 **두 단계 유효성 검증**(절단면에 닫힌 곡선이 있어야 하고, 그 곡선이 절단 원점을 감싸야 함 — 원 구현은 열린 곡선의 길이를 둘레로 보고할 수 있었음), 감김수(winding number) 판정 선택(`VALIDITY='winding'`), 채택되지 않은 항목의 사유 기록(`girth_status`: no_section / no_closed_loop / rejected), 비다양체 허용 길이 측정 |
 | `highfestiva_gltfLoader/` | 볼록껍질 씨앗의 초기화되지 않은 점 제거(배율 결함; 발표본 재현은 `TOMO_HULL_SEED_FIX=0`), 애니메이션이 없는 glTF(정지 자세 리그) 지원 |
 | `tools/` | 보조 스크립트(2026-09-11 부터 공개). `mh_avatar.py`: MakeHuman 합성 인체(.npz)를 분할·계측 파이프라인에 물리는 어댑터와 분할 통계(연결성분·오분류 면적·스킨 가중치 라벨 일치율). `makehuman_*.py`: MakeHuman/Blender 헤드리스 내보내기. `check_hull_variant.py`: 배율 결함 전후 비교. `build_tse_docx.py`: 원고 빌드(원고 폴더가 필요하므로 이 공개판에서는 단독 실행 대상이 아님) |
-| `cfms_tomo/Tomo_Shell2026.dll`, `Tomo_Shell_vc_src/` | CUDA 13.3 으로 재빌드. 2026-12-18 판부터 GPU 코드에 sm_75·86·89·120 포함(이전 DLL 은 sm_120 전용이라 RTX 50xx 가 아닌 카드에서는 CUDA 모드가 오류 메시지만 남기고 종료됨). 같은 판에서 CPU 모드의 스레드 처리를 방향마다 새로 만들던 방식에서 상주 작업 스레드로 변경 — 결과는 비트 단위로 같고, 정육면체 메쉬 2° 격자·16스레드(16코어 데스크톱 CPU)에서 3.8 s → 0.4 s. int16 오버플로로 지지구조 부피가 음수·축소되던 문제 수정(`BUGREPORT_2026-07-03_INT16_vss_overflow.md`), CUDA 슬롯 삽입 경합·비결정성 수정(`TODO_CUDA_issues_2026-07-04.md`). 정확성 수정 후 속도 회귀는 `PERF_REGRESSION_2026-07-05_correctness_fix.md` 참고 |
+| `cfms_tomo/Tomo_Shell2026.dll`, `Tomo_Shell_vc_src/` | CUDA 13.3 으로 재빌드. 2026-12-18 판부터 GPU 코드에 sm_75·86·89·120 포함(이전 DLL 은 sm_120 전용이라 RTX 50xx 가 아닌 카드에서는 CUDA 모드가 오류 메시지만 남기고 종료됨). 같은 판에서 CPU 모드의 스레드 처리를 방향마다 새로 만들던 방식에서 상주 작업 스레드로 변경 — 결과는 비트 단위로 같고, 정육면체 메쉬 2° 격자·16스레드(16코어 데스크톱 CPU)에서 3.8 s → 0.4 s. 2026-12-19 판에서 CUDA 모드의 지지구조 임계각 비교를 CPU 모드와 같은 소수(float) 비교로 바꿈 — 이전 DLL 은 기준값을 정수로 잘라서(60° 에서 −866) 법선 z 성분이 꼭 −0.866 인 아랫면을 CPU 모드와 다르게 처리했고, `bUseExplicitSS = False`(`SlicingOptions` 기본값, `TSE_TomoSh2.py` 가 이 설정)로 계산하면 일부 배향에서 CUDA 의 지지구조 부피가 더 크게 나왔음(`bUseExplicitSS = True` 인 `TSE_TomoSh1.py` 는 이 수정과 무관함). 래프트를 켜면 CPU 모드와 CUDA 모드의 지지구조 질량은 래프트 처리 방식이 달라서 지금도 서로 다름. 같은 판부터 CUDA 실행 중 오류가 나면 `Cuda failure <파일>:<줄>: '<오류>'` 를 찍고 종료 코드 3 으로 끝남(이전 DLL 은 종료 코드 0 으로 끝나 호출한 쪽에서 실패가 드러나지 않았음). int16 오버플로로 지지구조 부피가 음수·축소되던 문제 수정(`BUGREPORT_2026-07-03_INT16_vss_overflow.md`), CUDA 슬롯 삽입 경합·비결정성 수정(`TODO_CUDA_issues_2026-07-04.md`). 정확성 수정 후 속도 회귀는 `PERF_REGRESSION_2026-07-05_correctness_fix.md` 참고 |
 
 > 주의: 2026-07-03 이전 DLL로 계산한 지지구조 부피 값은 int16 래핑으로 오염되어 있었습니다. 논문 수치를 재현하려면 현재 DLL로 다시 계산하세요.
 >
@@ -123,6 +123,7 @@ User-Defined Three-Dimensional Human Body Measurement Using Bone Structure and C
 | `TOMO_CPU_THREADS` | CPU 모드 스레드 수(기본: 논리 코어 수) |
 | `TOMO_CUDA_STREAMS` | CUDA 스트림 수(기본: min(SM 수, 8); 기본값보다 줄이기만 가능). 스트림 하나에 GPU 메모리 약 0.64 GB |
 | `TOMO_CPU_SCHED_LEGACY=1` | CPU 모드를 2026-12-18 이전의 스레드 처리(방향마다 스레드 생성)로 실행 — 전후 비교용 |
+| `TOMO_CUDA_THETA_C_LEGACY=1` | CUDA 모드의 임계각 비교를 2026-12-19 이전 방식(정수로 자른 기준값)으로 실행 — 전후 비교용 |
 
 ---
 
