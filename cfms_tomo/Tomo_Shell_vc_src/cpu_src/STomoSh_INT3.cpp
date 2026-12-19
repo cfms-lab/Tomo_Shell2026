@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "STomoSh_INT3.h"
 #include "SMatrix4f.h"
+#include "../Tomo_bedContact.h"//★ NEW (this work)
 #include <cstdlib>
 #include <cstdio>
 #include <algorithm>
@@ -1334,6 +1335,10 @@ TPVector   STomoSh_INT3::GetSSPixels(bool _bUseExplicitSS)
 //       reaching the plate). All rows are checked. Rows with nZ == 0 do not count: they are vertical-wall pixels whose
 //       rasterization differs between the CPU and CUDA paths (and the bare SSA/NVA bottom rows). The open pair is read
 //       from the pairing marks, not from the bottom SSA row, which is appended only when the slot has room.
+//       Also a contact cell: a cell covered by the xy projection of a triangle part below z' = 1 (Tomo_bedContact.h),
+//       unless a contact cell of the rule above lies within one cell of it. Pixels are sampled at cell centres, so a
+//       thin wall standing on the plate can leave no row at z <= 0; the one-cell exclusion keeps the boundary ring of a
+//       face lying on the plate out (its sampled centres already represent it).
 //   (2) d2 = min dx^2+dy^2 over contact cells with |dx|,|dy| <= R = floor(outer) (symmetric window).
 //       raft: d2 <= O2.  brim: 0 < d2 <= O2.  skirt: I2 < d2 <= O2.  (O2 = floor(outer^2), I2 = floor(inner^2))
 //   (3) Vbed = (number of bed cells) x BedThickness (Calculate()). Bed pixels are still written (z = 1) for rendering.
@@ -1381,7 +1386,6 @@ void  STomoSh_INT3::GenerateBed(void)
 
   //(1) contact cells, all found before any bed pixel is added
   bedContact.clear();
-  int minX = X_D, minY = Y_D, maxX = -1, maxY = -1;
   for (size_t i = 0; i < voxel_info.dirtySlots.size(); i++)
   {
     const int sx = int(voxel_info.dirtySlots[i] / Y_D);
@@ -1389,10 +1393,54 @@ void  STomoSh_INT3::GenerateBed(void)
     const SLOT_BUFFER_TYPE* slot = voxel_info.SlotBuf_108f + (size_t(sx) * Y_D + sy) * S_W * S_H;
     if (!bedContactSlot(slot, S_W)) continue;
     bedContact.push_back(sx); bedContact.push_back(sy);
+  }
+  //(1b) ★ NEW (this work): geometric contact cells (Tomo_bedContact.h), kept only if no row-based contact cell is
+  //     within one cell. Same rule as cu_bedGeomContact + cu_genBed.
+  const size_t nRowContact = bedContact.size();
+  if (bedMark.size() != size_t(X_D) * Y_D) bedMark.assign(size_t(X_D) * Y_D, 0);
+  for (size_t c = 0; c < nRowContact; c += 2) bedMark[size_t(bedContact[c]) * Y_D + bedContact[c + 1]] = 1;
+  bedGeo.clear();
+  for (MESH_ELE_ID_TYPE t = 0; t < printer_info.nTri; t++)
+  {
+    const FLOAT32* p[3] = { printer_info.pVtx1 + printer_info.rpTri0[t * 3 + 0] * 3,
+                            printer_info.pVtx1 + printer_info.rpTri0[t * 3 + 1] * 3,
+                            printer_info.pVtx1 + printer_info.rpTri0[t * 3 + 2] * 3 };
+    if (p[0][2] + g_fMARGIN >= TOMO_BED_CONTACT_Z && p[1][2] + g_fMARGIN >= TOMO_BED_CONTACT_Z && p[2][2] + g_fMARGIN >= TOMO_BED_CONTACT_Z) continue;
+    FLOAT32 v[3][3];
+    for (int k = 0; k < 3; k++) for (int i = 0; i < 3; i++) v[k][i] = p[k][i] + g_fMARGIN;//as in triVoxel()
+    TomoBedContactPoly P;
+    if (tomoBedContactSetup(v[0], v[1], v[2], P) == 0) continue;
+    const int x0 = (P.cx0 > 0) ? P.cx0 : 0, x1 = (P.cx1 < X_D - 1) ? P.cx1 : X_D - 1;
+    const int y0 = (P.cy0 > 0) ? P.cy0 : 0, y1 = (P.cy1 < Y_D - 1) ? P.cy1 : Y_D - 1;
+    for (int x = x0; x <= x1; x++)
+    {
+      for (int y = y0; y <= y1; y++)
+      {
+        unsigned char& mark = bedMark[size_t(x) * Y_D + y];
+        if (mark != 0 || !tomoBedContactCell(P, x, y)) continue;
+        mark = 2; bedGeo.push_back(x); bedGeo.push_back(y);
+      }
+    }
+  }
+  for (size_t g = 0; g < bedGeo.size(); g += 2)
+  {
+    const int gx = bedGeo[g], gy = bedGeo[g + 1];
+    bool bNearRow = false;
+    for (int x = gx - 1; x <= gx + 1 && !bNearRow; x++)
+      for (int y = gy - 1; y <= gy + 1; y++)
+        if (x >= 0 && y >= 0 && x < X_D && y < Y_D && bedMark[size_t(x) * Y_D + y] == 1) { bNearRow = true; break; }
+    if (!bNearRow) { bedContact.push_back(gx); bedContact.push_back(gy); }
+  }
+  for (size_t c = 0; c < nRowContact; c += 2) bedMark[size_t(bedContact[c]) * Y_D + bedContact[c + 1]] = 0;
+  for (size_t g = 0; g < bedGeo.size(); g += 2) bedMark[size_t(bedGeo[g]) * Y_D + bedGeo[g + 1]] = 0;
+  if (bedContact.empty()) return;
+  int minX = X_D, minY = Y_D, maxX = -1, maxY = -1;
+  for (size_t c = 0; c < bedContact.size(); c += 2)
+  {
+    const int sx = bedContact[c], sy = bedContact[c + 1];
     if (sx < minX) minX = sx;  if (sx > maxX) maxX = sx;
     if (sy < minY) minY = sy;  if (sy > maxY) maxY = sy;
   }
-  if (bedContact.empty()) return;
 
   //(2) nearest contact cell (squared distance) for every cell of the contact bounding box grown by R
   const int bx0 = (minX - R > 0) ? minX - R : 0,  bx1 = (maxX + R < X_D - 1) ? maxX + R : X_D - 1;

@@ -98,6 +98,7 @@ void	SlotData::Malloc(int _nSlot)
 		cudaMalloc((void**)&cu_sVss,		s_nSlot);				cudaCheckError();
 		cudaMalloc((void**)&cu_sBedSrc,	s_nSlot);				cudaCheckError();//★ NEW (this work): bed rule
 		cudaMalloc((void**)&cu_nBed,		sizeof(CU_SLOT_BUFFER_TYPE));	cudaCheckError();
+		cudaMalloc((void**)&cu_sBedGeo,	s_nSlot);				cudaCheckError();//★ NEW (this work): geometric bed contact
 
 	}
 	else
@@ -116,6 +117,7 @@ void	SlotData::Malloc(int _nSlot)
 		cu_sdTri = nullptr;
 		cu_sBedSrc = nullptr;//★ NEW (this work): bed buffers live on the device only
 		cu_nBed = nullptr;
+		cu_sBedGeo = nullptr;
 	}
 
 }
@@ -142,7 +144,8 @@ void	SlotData::Free(void)
 		cudaFree((void*)cu_sVss);		cudaCheckError();
 		cudaFree((void*)cu_sBedSrc);	cudaCheckError();//★ NEW (this work)
 		cudaFree((void*)cu_nBed);		cudaCheckError();
-		cu_sBedSrc = cu_nBed = nullptr;
+		cudaFree((void*)cu_sBedGeo);	cudaCheckError();
+		cu_sBedSrc = cu_nBed = cu_sBedGeo = nullptr;
 		cu_sNPxl = cu_sdType = cu_sdZcrd = cu_sdZnrm = cu_sdKey = cu_sdTri = cu_ReducedSum_Buffer = nullptr;//★ NEW (this work): Free() twice is safe
 		cu_sVo = cu_sVss = nullptr;
 	 }
@@ -190,6 +193,7 @@ void	SlotData::SetZero(void)
 	//★ NEW (this work): bed contact flags (the pairing kernel rewrites every slot, this is a guard) and the bed cell count
 	if (cu_sBedSrc != nullptr) { cudaMemsetAsync((void*)cu_sBedSrc, 0x00, s_nSlot, stream); cudaCheckError(); }
 	if (cu_nBed != nullptr) { cudaMemsetAsync((void*)cu_nBed, 0x00, sizeof(CU_SLOT_BUFFER_TYPE), stream); cudaCheckError(); }
+	if (cu_sBedGeo != nullptr) { cudaMemsetAsync((void*)cu_sBedGeo, 0x00, s_nSlot, stream); cudaCheckError(); }//cu_bedGeomContact writes only covered cells
 
 #ifndef _CUDA_USE_SERIALIZED_VO_VSS_MEMORY
 	cudaMemsetAsync((void*)cu_sVo,			0x00, s_nSlot,		 stream);					cudaCheckError();

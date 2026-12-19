@@ -36,7 +36,7 @@ public:
 
     __host__ void  Step2_Pairing(SlotDataIterator);
 
-    __host__ void  Step3_GenerateBed(SlotDataIterator);
+    __host__ void  Step3_GenerateBed(SlotDataIterator, int yprID);
 
     __host__ void	 Step4_SlotSum_Batch(int yprID, float *_Mo, float *_Mss); 
       __host__ void	 Step4_SlotSum( SlotDataIterator, int *_cu_reduced_sum_buffer,  int *_reduced_sum_buffer, float *_Mo, float *_Mss); 

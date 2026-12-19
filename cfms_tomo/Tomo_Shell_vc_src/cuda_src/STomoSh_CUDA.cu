@@ -542,7 +542,7 @@ if(nYPR>1) __Malloc_Serialized_Vo_Vss_memory();
 				tomoDebugPrintCudaSlotInput(sdIt, cpu_SlotData, nSlot, nVoxelX, yprID + s);
 				Step2_Pairing(sdIt);
 				tomoDebugPrintCudaPairOutput(sdIt, cpu_SlotData, nSlot, nVoxelX);
-				Step3_GenerateBed(sdIt);
+				Step3_GenerateBed(sdIt, yprID + s);
 #ifdef _CUDA_USE_REDUCED_SUM_BATCH
 				cudaEventRecord( sdIt->event, sdIt->stream);	
 #else		
@@ -913,7 +913,7 @@ cudaMemcpy( reduced_sum_buffer,  cu_reduced_sum_buffer, sizeof(int) * 2 * nStrea
 // 
 //----------------------------------------------------------------------------------------------
 
-__host__ void  STomoSh_CUDA::Step3_GenerateBed(SlotDataIterator sdIt)
+__host__ void  STomoSh_CUDA::Step3_GenerateBed(SlotDataIterator sdIt, int yprID)
 {
 	// ★ NEW (this work): one bed rule for CPU and CUDA (cu_genBed, STomoSh_INT3::GenerateBed). The kernel counts bed
 	//   cells into sdIt->cu_nBed (zeroed by SetZero; stays 0 when skipped) and appends bed pixels only when the slots are
@@ -924,6 +924,14 @@ __host__ void  STomoSh_CUDA::Step3_GenerateBed(SlotDataIterator sdIt)
 	const int R = printer_info.BedWindowR();
 	if(R < 0) return;
 
+	// ★ NEW (this work): geometric contact candidates (../Tomo_bedContact.h) into sdIt->cu_sBedGeo (zeroed by SetZero)
+	const int geoWarpsPerBlock = 4;
+	cu_bedGeomContact << < dim3((printer_info.nTri + geoWarpsPerBlock - 1) / geoWarpsPerBlock), dim3(geoWarpsPerBlock * 32), 0, sdIt->stream >> > (
+		nVoxelX, nSlot / nVoxelX, nYPR, printer_info.nTri, yprID,
+		cu_m4x3 + 0 * CU_MATRIX_SIZE_12,
+		cu_Tri0, cu_Vtx0, cu_VtxNrm0,
+		sdIt->cu_sBedGeo); cudaCheckError();
+
 	int threads = 256;//multiple of 32 (warp ballot in the kernel)
 	int blocks = min( (int)(nSlot + threads - 1) / threads, 2048);//the kernel loops over the remaining slots
 	const dim3 dgStep3(	blocks);
@@ -933,6 +941,7 @@ __host__ void  STomoSh_CUDA::Step3_GenerateBed(SlotDataIterator sdIt)
 							nVoxelX, nSlot, //constants
 							(int)printer_info.BedType, R, printer_info.BedOuterD2(), printer_info.BedInnerD2(),//bed rule
 							sdIt->cu_sBedSrc,		//contact flags from step2
+							sdIt->cu_sBedGeo,		//★ NEW (this work): geometric contact candidates
 							sdIt->cu_sNPxl,			//slot data (rendering only)
 							sdIt->cu_sdType,
 							sdIt->cu_sdZcrd,

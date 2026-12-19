@@ -2,6 +2,7 @@
 #include <iostream>
 #include <stdio.h>
 #include "atomicWrite.cuh"
+#include "../Tomo_bedContact.h"//★ NEW (this work)
 
 using namespace Tomo;
 
@@ -599,6 +600,40 @@ __device__ __inline__ CU_SLOT_BUFFER_TYPE cu_typeFromNz_CPUThreshold(int nZ)
 					}
 				}
 			}
+		}
+	}
+
+	// ★ NEW (this work): geometric bed contact cells (rule and reasons in ../Tomo_bedContact.h; CPU: STomoSh_INT3::GenerateBed).
+	//   One warp per triangle. The triangle setup is the rasterizer's (cu_wptSetupTri), so the coordinates are the GPU
+	//   rasterizer's. Writes 1 into cu_bedGeo[y * nVoxelX + x] for every cell covered by the xy projection of the
+	//   triangle part below z' = TOMO_BED_CONTACT_Z. cu_genBed keeps a cell only if no row-based contact cell is within one cell.
+	__global__ void cu_bedGeomContact(
+		int nVoxelX, int nVoxelY, int nYPR, int nTri, int yprID,
+		float* cu_m4x3, int* cu_tri0, float* cu_vtx0, float* cu_vtxNrm0,
+		CU_SLOT_BUFFER_TYPE* cu_bedGeo)
+	{
+		const int triID = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
+		const int lane = threadIdx.x & 31;
+		if (triID >= nTri || yprID >= nYPR) return;//warp-uniform exit
+
+		float m4x3[CU_MATRIX_SIZE_12];
+		#pragma unroll
+		for (int i = 0; i < CU_MATRIX_SIZE_12; i++) { m4x3[i] = cu_m4x3[yprID * CU_MATRIX_SIZE_12 + i]; }
+		cu_WptTri T;
+		cu_wptSetupTri(m4x3, triID, cu_tri0, cu_vtx0, cu_vtxNrm0, T);
+		if (T.tri[2] >= TOMO_BED_CONTACT_Z && T.tri[5] >= TOMO_BED_CONTACT_Z && T.tri[8] >= TOMO_BED_CONTACT_Z) return;
+		TomoBedContactPoly P;
+		if (tomoBedContactSetup(&T.tri[0], &T.tri[3], &T.tri[6], P) == 0) return;
+		const int x0 = max(P.cx0, 0), x1 = min(P.cx1, nVoxelX - 1);
+		const int y0 = max(P.cy0, 0), y1 = min(P.cy1, nVoxelY - 1);
+		if (x1 < x0 || y1 < y0) return;
+		const int W = x1 - x0 + 1;
+		const int nCell = W * (y1 - y0 + 1);
+		for (int i = lane; i < nCell; i += 32)
+		{
+			const int x = x0 + i % W;
+			const int y = y0 + i / W;
+			if (tomoBedContactCell(P, x, y)) cu_bedGeo[y * nVoxelX + x] = 1;//same value from every writer
 		}
 	}
 

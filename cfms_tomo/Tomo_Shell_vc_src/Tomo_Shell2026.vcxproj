@@ -228,6 +228,7 @@
     <ClInclude Include="cuda_src\step2_slotPairing.cuh" />
     <ClInclude Include="cuda_src\STomoSh_CUDA.cuh" />
     <ClInclude Include="framework.h" />
+    <ClInclude Include="Tomo_bedContact.h" />
     <ClInclude Include="cuda_src\atomicWrite.cuh" />
     <ClInclude Include="cuda_src\step4_reducedSum.cuh" />
     <ClInclude Include="cpu_src\S3DPrinterInfo.h" />

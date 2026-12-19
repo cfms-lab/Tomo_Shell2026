@@ -70,6 +70,12 @@ __global__ void cu_rotVoxelOriginal_WarpPerTri(
 	int* cu_dropCount,//★ NEW (this work): drop log (nullptr = off)
 	int* cu_dropLog);
 
+// ★ NEW (this work): geometric bed contact cells of one direction (rule in ../Tomo_bedContact.h). One warp per triangle.
+__global__ void cu_bedGeomContact(
+	int nVoxelX, int nVoxelY, int nYPR, int nTri, int yprID,
+	float* cu_m4x3, int* cu_tri0, float* cu_vtx0, float* cu_vtxNrm0,
+	CU_SLOT_BUFFER_TYPE* cu_bedGeo);
+
 // ★ NEW (this work): deterministic rebuild of slots that reached CU_SLOT_CAPACITY_16 (see step1_voxelize.cu)
 static const int CU_REPAIR_THREADS = 256;//threads per listed slot (block)
 static const int CU_REPAIR_BLOCKS = 256;//grid-stride over the repair list

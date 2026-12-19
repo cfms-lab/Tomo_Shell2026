@@ -13,6 +13,7 @@ __global__ void cu_genBed(
 	int nVoxelX, int nSlot,
 	int bedtype, int R, int O2, int I2,
 	const CU_SLOT_BUFFER_TYPE* cu_bedSrc,
+	const CU_SLOT_BUFFER_TYPE* cu_bedGeo,
 	CU_SLOT_BUFFER_TYPE* cu_nPixl,
 	CU_SLOT_BUFFER_TYPE* cu_pType,
 	CU_SLOT_BUFFER_TYPE* cu_pZcrd,

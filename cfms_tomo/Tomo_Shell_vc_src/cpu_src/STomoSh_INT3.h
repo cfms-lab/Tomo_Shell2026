@@ -27,6 +27,8 @@ public:
   //   into Vbed. bedContact/bedBest are scratch buffers reused across directions (IsBedCandidate() was removed).
   int  nBedCell = 0;
   std::vector<int> bedContact, bedBest;
+  std::vector<int> bedGeo;//★ NEW (this work): geometric contact candidates (x, y) of this direction (Tomo_bedContact.h)
+  std::vector<unsigned char> bedMark;//★ NEW (this work): x_dim*y_dim marks, 1 = row-based contact, 2 = geometric candidate; cleared after use
   void  Calculate(void);
   TPVector   GetSSPixels(bool _bUseExplicitSS);//rendering
   TPVector  slotsToPxls(enumPixelType _type);//for rendering. time consuming. 
