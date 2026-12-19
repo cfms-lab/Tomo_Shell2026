@@ -125,6 +125,11 @@ User-Defined Three-Dimensional Human Body Measurement Using Bone Structure and C
 
 점검용 환경변수: `TOMO_CUDA_REPAIR_ALL=1` 은 잘라 낼 슬롯을 모두 다시 만들고, `TOMO_CUDA_REPAIR_RESCAN=1` 은 기록 대신 모든 삼각형을 다시 훑어 만듭니다. 둘 다 기본값과 같은 결과를 내야 합니다. `TOMO_DEBUG_DROPLOG=1` 은 방향마다 넘친 슬롯 수와 버린 화소 수를 찍습니다.
 
+**DLL 을 직접 부르는 파이썬 래퍼를 쓸 때.** 위 1번은 `cfms_tomo` 안의 코드만 고친 것입니다. DLL 을 따로 부르는 래퍼는 아래 두 가지를 직접 지켜야 합니다.
+
+- DLL 에 넘기는 배열은 모두 `np.ascontiguousarray(..., dtype=...)` 로 만듭니다. `np.asarray(..., dtype=...)` 와 `.astype` 은 배열이 메모리에 놓인 순서를 그대로 둡니다. trimesh 의 `vertex_normals` 는 scipy 1.11.4 에서 계산하거나, 법선을 한 번 계산해 둔 메쉬를 복사하지 않고 그 자리에서 회전·이동하면 열 우선으로 나옵니다.
+- 꼭짓점 법선은 메쉬 형상에서 계산해 넘깁니다. trimesh 가 `vertex_normals` 를 계산할 때 쓰는 함수를 그대로 부르면 됩니다: `trimesh.geometry.weighted_vertex_normals(vertex_count=len(T.vertices), faces=T.faces, face_normals=T.face_normals, face_angles=T.face_angles)`. trimesh 4.4.0 은 OBJ 파일에 저장된 법선(`vn`)을 길이와 방향 그대로 `vertex_normals` 로 씁니다. DLL 은 법선 길이를 1 로 맞추지 않습니다. 저장 법선의 길이가 1.6~6.3 인 OBJ 하나는 30° 간격 169 방향의 Mss 평균이 형상 법선으로 계산할 때의 약 5 배였습니다(2026-12-18 판 DLL, 솔리드 모드). 길이가 1 이어도 방향이 형상과 최대 149° 다른 OBJ 는 Mss 가 최대 0.77 g 달랐고 최적 방향도 바뀌었습니다. trimesh 4.12.2 는 저장 법선을 버리고 다시 계산하므로 이 문제가 없습니다. `cfms_tomo` 는 메쉬를 `deepcopy` 하거나 꼭짓점을 다시 넣은 뒤 법선을 읽으므로 이미 형상 법선을 씁니다.
+
 > 주의: 2026-07-03 이전 DLL로 계산한 지지구조 부피 값은 int16 래핑으로 오염되어 있었습니다. 논문 수치를 재현하려면 현재 DLL로 다시 계산하세요.
 >
 > 주의(2026-09-11): `tools/mh_avatar.py` 의 이전 판은 MakeHuman 좌표축을 자리바꿈(반사)해 법선이 모두 안쪽을 향했습니다. 그 판으로 얻은 합성 인체 분할 통계는 무효이며, 현재 판은 회전으로 축을 맞춥니다. 새 로더·어댑터를 쓸 때는 `tmesh.volume > 0` 을 먼저 확인하세요.
