@@ -94,7 +94,7 @@ User-Defined Three-Dimensional Human Body Measurement Using Bone Structure and C
 | `cfms_bodym/robust.py` | `BodyMeasureRobust`: 분할 실패 격리, 둘레선 **두 단계 유효성 검증**(절단면에 닫힌 곡선이 있어야 하고, 그 곡선이 절단 원점을 감싸야 함 — 원 구현은 열린 곡선의 길이를 둘레로 보고할 수 있었음), 감김수(winding number) 판정 선택(`VALIDITY='winding'`), 채택되지 않은 항목의 사유 기록(`girth_status`: no_section / no_closed_loop / rejected), 비다양체 허용 길이 측정 |
 | `highfestiva_gltfLoader/` | 볼록껍질 씨앗의 초기화되지 않은 점 제거(배율 결함; 발표본 재현은 `TOMO_HULL_SEED_FIX=0`), 애니메이션이 없는 glTF(정지 자세 리그) 지원 |
 | `tools/` | 보조 스크립트(2026-09-11 부터 공개). `mh_avatar.py`: MakeHuman 합성 인체(.npz)를 분할·계측 파이프라인에 물리는 어댑터와 분할 통계(연결성분·오분류 면적·스킨 가중치 라벨 일치율). `makehuman_*.py`: MakeHuman/Blender 헤드리스 내보내기. `check_hull_variant.py`: 배율 결함 전후 비교. `build_tse_docx.py`: 원고 빌드(원고 폴더가 필요하므로 이 공개판에서는 단독 실행 대상이 아님) |
-| `cfms_tomo/Tomo_Shell2026.dll`, `Tomo_Shell_vc_src/` | CUDA 13.3 으로 재빌드. 2026-12-18 판부터 GPU 코드에 sm_75·86·89·120 포함(이전 DLL 은 sm_120 전용이라 RTX 50xx 가 아닌 카드에서는 CUDA 모드가 오류 메시지만 남기고 종료됨). 같은 판에서 CPU 모드의 스레드 처리를 방향마다 새로 만들던 방식에서 상주 작업 스레드로 변경 — 결과는 비트 단위로 같고, 정육면체 메쉬 2° 격자·16스레드(16코어 데스크톱 CPU)에서 3.8 s → 0.4 s. 2026-12-19 판(「Xmas」 버전)에서 CUDA 모드의 지지구조 임계각 비교를 CPU 모드와 같은 소수(float) 비교로 바꿈 — 이전 DLL 은 기준값을 정수로 잘라서(60° 에서 −866) 법선 z 성분이 꼭 −0.866 인 아랫면을 CPU 모드와 다르게 처리했고, `bUseExplicitSS = False`(`SlicingOptions` 기본값, `TSE_TomoSh2.py` 가 이 설정)로 계산하면 일부 배향에서 CUDA 의 지지구조 부피가 더 크게 나왔음(`bUseExplicitSS = True` 인 `TSE_TomoSh1.py` 는 이 수정과 무관함). 같은 판부터 CUDA 실행 중 오류가 나면 `Cuda failure <파일>:<줄>: '<오류>'` 를 찍고 종료 코드 3 으로 끝남(이전 DLL 은 종료 코드 0 으로 끝나 호출한 쪽에서 실패가 드러나지 않았음). int16 오버플로로 지지구조 부피가 음수·축소되던 문제 수정(`BUGREPORT_2026-07-03_INT16_vss_overflow.md`), CUDA 슬롯 삽입 경합 수정(`TODO_CUDA_issues_2026-07-04.md`, 당시 RTX 5080 에서 취약 방향 반복 실행 결과 일치 확인). 셸 메쉬에서 CUDA 결과가 실행마다 달랐던 문제와, 래프트를 켜면 CPU 모드와 CUDA 모드의 지지구조 질량이 달랐던 문제는 2026-12-19 오류 수정(표 아래)에서 고침. 정확성 수정 후 속도 회귀는 `PERF_REGRESSION_2026-07-05_correctness_fix.md` 참고 |
+| `cfms_tomo/Tomo_Shell2026.dll`, `Tomo_Shell_vc_src/` | CUDA 13.3 으로 재빌드. 2026-12-18 판부터 GPU 코드에 sm_75·86·89·120 포함(이전 DLL 은 sm_120 전용이라 RTX 50xx 가 아닌 카드에서는 CUDA 모드가 오류 메시지만 남기고 종료됨). 같은 판에서 CPU 모드의 스레드 처리를 방향마다 새로 만들던 방식에서 상주 작업 스레드로 변경 — 결과는 비트 단위로 같고, 정육면체 메쉬 2° 격자·16스레드(16코어 데스크톱 CPU)에서 3.8 s → 0.4 s. 2026-12-19 판(「Xmas」 버전)에서 CUDA 모드의 지지구조 임계각 비교를 CPU 모드와 같은 소수(float) 비교로 바꿈 — 이전 DLL 은 기준값을 정수로 잘라서(60° 에서 −866) 법선 z 성분이 꼭 −0.866 인 아랫면을 CPU 모드와 다르게 처리했고, `bUseExplicitSS = False`(`SlicingOptions` 기본값, `TSE_TomoSh2.py` 가 이 설정)로 계산하면 일부 배향에서 CUDA 의 지지구조 부피가 더 크게 나왔음(`bUseExplicitSS = True` 인 `TSE_TomoSh1.py` 는 이 수정과 무관함). 같은 판부터 CUDA 실행 중 오류가 나면 `Cuda failure <파일>:<줄>: '<오류>'` 를 찍고 종료 코드 3 으로 끝남(이전 DLL 은 종료 코드 0 으로 끝나 호출한 쪽에서 실패가 드러나지 않았음). 2026-12-29 판(「Xmas-hoist」 버전)에서 CPU 모드가 방향마다 읽던 디버그 환경변수를 DLL 호출당 한 번만 읽게 바꿈 — 결과는 「Xmas」 버전과 비트 단위로 같고, 작은 메쉬의 방향 탐색이 빨라짐(표 아래 「2026-12-29 CPU 탐색 속도」). int16 오버플로로 지지구조 부피가 음수·축소되던 문제 수정(`BUGREPORT_2026-07-03_INT16_vss_overflow.md`), CUDA 슬롯 삽입 경합 수정(`TODO_CUDA_issues_2026-07-04.md`, 당시 RTX 5080 에서 취약 방향 반복 실행 결과 일치 확인). 셸 메쉬에서 CUDA 결과가 실행마다 달랐던 문제와, 래프트를 켜면 CPU 모드와 CUDA 모드의 지지구조 질량이 달랐던 문제는 2026-12-19 오류 수정(표 아래)에서 고침. 정확성 수정 후 속도 회귀는 `PERF_REGRESSION_2026-07-05_correctness_fix.md` 참고 |
 
 ### 2026-12-19 오류 수정 — 「Xmas」 버전 (`cfms_tomo`)
 
@@ -130,6 +130,17 @@ User-Defined Three-Dimensional Human Body Measurement Using Bone Structure and C
 - DLL 에 넘기는 배열은 모두 `np.ascontiguousarray(..., dtype=...)` 로 만듭니다. `np.asarray(..., dtype=...)` 와 `.astype` 은 배열이 메모리에 놓인 순서를 그대로 둡니다. trimesh 의 `vertex_normals` 는 scipy 1.11.4 에서 계산하거나, 법선을 한 번 계산해 둔 메쉬를 복사하지 않고 그 자리에서 회전·이동하면 열 우선으로 나옵니다.
 - 꼭짓점 법선은 메쉬 형상에서 계산해 넘깁니다. trimesh 가 `vertex_normals` 를 계산할 때 쓰는 함수를 그대로 부르면 됩니다: `trimesh.geometry.weighted_vertex_normals(vertex_count=len(T.vertices), faces=T.faces, face_normals=T.face_normals, face_angles=T.face_angles)`. trimesh 4.4.0 은 OBJ 파일에 저장된 법선(`vn`)을 길이와 방향 그대로 `vertex_normals` 로 씁니다. DLL 은 법선 길이를 1 로 맞추지 않습니다. 저장 법선의 길이가 1.6~6.3 인 OBJ 하나는 30° 간격 169 방향의 Mss 평균이 형상 법선으로 계산할 때의 약 5 배였습니다(2026-12-18 판 DLL, 솔리드 모드). 길이가 1 이어도 방향이 형상과 최대 149° 다른 OBJ 는 Mss 가 최대 0.77 g 달랐고 최적 방향도 바뀌었습니다. trimesh 4.12.2 는 저장 법선을 버리고 다시 계산하므로 이 문제가 없습니다. `cfms_tomo` 는 메쉬를 `deepcopy` 하거나 꼭짓점을 다시 넣은 뒤 법선을 읽으므로 이미 형상 법선을 씁니다.
 
+### 2026-12-29 CPU 탐색 속도 — 「Xmas-hoist」 버전 (`cfms_tomo`)
+
+「Xmas」 버전과 계산 결과가 같고, 작은 메쉬의 CPU 방향 탐색이 빨라진 판입니다. 이 리포에서는 git 태그 `Xmas-hoist` 가 이 판이고, DLL 의 sha256 은 `0421f519…` 입니다. 태그 `Xmas` 는 그대로 커밋 `bd6a39e` 를 가리킵니다. 파이썬 코드는 바뀌지 않았습니다.
+
+CPU 모드는 디버그용 환경변수 네 개(`TOMO_DEBUG_SLOT_INPUT`, `TOMO_DEBUG_PAIR_OUTPUT`, `TOMO_DEBUG_TRI_HIT_CALL`, `TOMO_CPU_FLAT_TRI`)를 방향마다 읽었습니다. C 런타임은 환경변수를 읽는 동안 잠금을 겁니다. 그래서 한 방향의 계산이 짧은 작은 메쉬에서는 스레드들이 이 잠금을 기다렸고, 8 스레드를 넘으면 거의 빨라지지 않았습니다. 이제 DLL 함수를 한 번 부를 때 한 번만 읽습니다. 방향마다 되풀이하던 조회를 반복문 밖으로 끌어올렸다(hoist)는 뜻에서 붙인 이름입니다. 고친 곳은 `cfms_tomo/Tomo_Shell_vc_src/cpu_src/STomoSh_INT3.cpp` 와 `Tomo_Shell2026.cpp` 이고, `★ NEW (this work)` 주석을 달았습니다.
+
+- **시간.** 정육면체(12 면)를 1° 간격 130,321 방향으로 탐색하는 시간은 16 스레드에서 1.14 → 0.58 s, 32 스레드에서 1.40 → 0.46 s 입니다(16코어 32스레드 데스크톱 CPU, 세 번 중 최솟값). 약 7만 면, 약 51만 면(위 4번의 큰 메쉬), 약 105만 면 메쉬는 4 % 안에서 같습니다.
+- **결과.** Mss·Mo·Vtc 가 「Xmas」 버전 DLL 과 비트 단위까지 같습니다. CPU 모드는 위 네 메쉬를 16·32 스레드로, CUDA 모드는 정육면체와 약 7만 면 메쉬로 확인했습니다. `TSE_TomoSh1.py` 의 출력도 시간을 찍는 줄만 빼고 같습니다.
+- **환경변수.** `TOMO_CPU_ENV_LEGACY=1` 을 설정하면 예전처럼 방향마다 읽습니다(전후 비교용). 위 네 디버그 환경변수는 DLL 함수를 부를 때 한 번 읽으므로, 계산 도중에 바꾸어도 그 호출에는 반영되지 않습니다.
+- **넣지 않은 것.** 한 방향의 계산을 여러 스레드가 나눠 맡는 방식도 시험했습니다. 결과는 같았지만 방향별 병렬화보다 1.8~3.9 배 느려서(메쉬마다 가장 빠른 스레드 수끼리 비교) 넣지 않았습니다.
+
 > 주의: 2026-07-03 이전 DLL로 계산한 지지구조 부피 값은 int16 래핑으로 오염되어 있었습니다. 논문 수치를 재현하려면 현재 DLL로 다시 계산하세요.
 >
 > 주의(2026-09-11): `tools/mh_avatar.py` 의 이전 판은 MakeHuman 좌표축을 자리바꿈(반사)해 법선이 모두 안쪽을 향했습니다. 그 판으로 얻은 합성 인체 분할 통계는 무효이며, 현재 판은 회전으로 축을 맞춥니다. 새 로더·어댑터를 쓸 때는 `tmesh.volume > 0` 을 먼저 확인하세요.
@@ -158,6 +169,7 @@ User-Defined Three-Dimensional Human Body Measurement Using Bone Structure and C
 | `TOMO_CUDA_STREAMS` | CUDA 스트림 수(기본: min(SM 수, 8); 기본값보다 줄이기만 가능). 스트림 하나에 GPU 메모리 약 0.64 GB |
 | `TOMO_CPU_SCHED_LEGACY=1` | CPU 모드를 2026-12-18 이전의 스레드 처리(방향마다 스레드 생성)로 실행 — 전후 비교용 |
 | `TOMO_CUDA_THETA_C_LEGACY=1` | CUDA 모드의 임계각 비교를 2026-12-19 이전 방식(정수로 자른 기준값)으로 실행 — 전후 비교용 |
+| `TOMO_CPU_ENV_LEGACY=1` | CPU 모드가 디버그 환경변수를 2026-12-29 이전처럼 방향마다 읽음 — 전후 비교용(§3 「2026-12-29 CPU 탐색 속도」) |
 | `TOMO_CUDA_REPAIR_ALL=1`, `TOMO_CUDA_REPAIR_RESCAN=1`, `TOMO_DEBUG_DROPLOG=1` | CUDA 슬롯 넘침 복구 점검용(§3 「2026-12-19 오류 수정」 4번). 앞의 둘은 기본값과 같은 결과를 내야 하고, 마지막은 방향마다 넘친 슬롯 수와 버린 화소 수를 찍음 |
 
 ---

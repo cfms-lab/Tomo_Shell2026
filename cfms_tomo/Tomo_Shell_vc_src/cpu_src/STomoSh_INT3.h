@@ -4,6 +4,11 @@
 
 using namespace Tomo;
 
+// ★ NEW (this work): reads the debug switches of the CPU path (TOMO_DEBUG_SLOT_INPUT, TOMO_DEBUG_PAIR_OUTPUT,
+//   TOMO_DEBUG_TRI_HIT_CALL, TOMO_CPU_FLAT_TRI, TOMO_CPU_ENV_LEGACY) once. _TomoSh_Function_Call calls it at the start
+//   of every DLL call; Pixelize() and Pairing() then use the stored values instead of a _dupenv_s on every direction.
+void  tomoCpuReadDebugEnv(void);
+
 class DLLEXPORT STomoSh_INT3 : public STomoSh_Base
 {
 public:

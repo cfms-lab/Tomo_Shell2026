@@ -148,6 +148,7 @@ MESH_ELE_ID_TYPE  _TomoSh_Function_Call(
 	#endif
 
 	freeCallResults();//★ NEW (this work)
+	tomoCpuReadDebugEnv();//★ NEW (this work): CPU-path debug switches, read once per call (STomoSh_INT3.cpp)
 	S3DPrinterInfo info(_float32_info_x12, _int32_info_x11, _tri, _vtx, _vtx_nrm, _tri_nrm, _chull_tri, _cvhull_vtx, _chull_trinrm, 0, 0, 0);//takes some memory.
 
 #ifdef _USE_CUDA_FOR_TOMONV
